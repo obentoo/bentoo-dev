@@ -1,34 +1,49 @@
 # Reference: edit
 
-Operational detail for the `edit` intent (surgical change to an existing ebuild) of the `bentoo` skill.
-
-## Sub-agent
-
-`ebuild-editor`
-
-## Payload to sub-agent
-
-Invoke `ebuild-editor` through the `Agent` tool with:
-
-1. **Task**: a precise description of the change (`add USE flag X`, `add patch Y`, `fix dep Z`, `bump dep min version`, `add src_install hook`, and so on)
-2. **Target ebuild**: absolute path of the ebuild to modify
-3. **Profile content**: the profile markdown loaded by the skill
-4. **Reference loading hints**: point the sub-agent at the plugin reference it should consult:
-   - `${CLAUDE_PLUGIN_ROOT}/references/eclass-guide.md` → choosing or switching an eclass
-   - `${CLAUDE_PLUGIN_ROOT}/references/dependency-syntax.md` → USE-conditional blocks, REQUIRED_USE, slot deps
-   - `${CLAUDE_PLUGIN_ROOT}/references/language-ecosystems.md` → Go/Rust/Java/Python/Ruby/Perl/Electron
+Procedure for the `edit` intent (surgical change to an existing ebuild, same
+version) of the `bentoo` skill. It runs **inline, in the main thread** — see
+"Why inline" in `SKILL.md`.
 
 ## Required arguments
 
-Before delegating, make sure you have:
 - `<target ebuild>` (a path or `<category/package>`)
 - A clear description of the change
 
-If the change involves a patch file, confirm the patch's path and content before delegating.
+If the change involves a patch file, confirm its path and content first.
 
-## Post-action
+## Step 1 — Read and understand
 
-1. Verify cross-file consistency: IUSE ↔ deps ↔ metadata.xml ↔ phase functions.
-2. If `SRC_URI` changed → confirm the Manifest was regenerated.
-3. Present a summarised diff to the user.
-4. If `pkgcheck` is available, suggest running the `qa` intent next.
+Read the ebuild in full: EAPI, inherited eclasses (each changes which
+functions and variables exist), every variable, every phase function.
+
+## Step 2 — Impact analysis, before touching anything
+
+- USE flag added/removed → IUSE, conditional deps, metadata.xml
+- Dependency added/removed → DEPEND (target, build-time) vs RDEPEND (runtime)
+  vs BDEPEND (build host); slot operator when the dep needs one
+- Patch → file under `files/`, referenced in PATCHES or `eapply`
+- SRC_URI / distfile change → Manifest must be regenerated
+- Eclass change → phase calls and variables may change with it
+
+## Step 3 — Apply
+
+Keep the file's indentation, tab/space use, quoting and comment style. Do not
+reformat what you are not changing.
+
+## Step 4 — Verify consistency
+
+- New USE flag: in IUSE, conditional dep block if needed, `<flag>` in metadata.xml
+- New dependency: correct class and slot operator
+- New patch: file exists under `files/`, referenced correctly
+- SRC_URI change: regenerate the Manifest (`ebuild <path> manifest`, exit 0)
+
+## Step 5 — Report
+
+Every file modified (absolute paths), a summarised diff with the reason, and
+the consistency checklist above confirmed. Suggest the `qa` intent next.
+
+## References to load only when the situation applies
+
+- Choosing or switching an eclass → `${CLAUDE_PLUGIN_ROOT}/references/eclass-guide.md`
+- Go, Rust, Java, Python, Ruby, Perl, Electron → `${CLAUDE_PLUGIN_ROOT}/references/language-ecosystems.md`
+- USE-conditional / REQUIRED_USE / slot deps → `${CLAUDE_PLUGIN_ROOT}/references/dependency-syntax.md`

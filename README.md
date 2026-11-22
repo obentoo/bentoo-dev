@@ -54,18 +54,23 @@ the behaviour is correct either way; only the wasted spawns differ.
 - **Single natural-language entry point** — `/bentoo-dev:bentoo "<instruction>"`.
   The skill receives a free-form request, classifies the intent
   (`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap`), asks the user when ambiguous,
-  loads the matching reference (`skills/bentoo/references/<intent>.md`),
-  and delegates to the specialised sub-agent for that operation. Examples:
-  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"` → `ebuild-creator`
-  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"` → `ebuild-bumper`
-  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"` → `ebuild-editor`
-  - `/bentoo-dev:bentoo "run QA on dev-libs/foo"` → `qa-checker`
-  - `/bentoo-dev:bentoo "clean the whole overlay"` → `overlay-maintainer`
-  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"` → `overlay-maintainer`
+  loads the matching procedure (`skills/bentoo/references/<intent>.md`), and
+  carries it out **in the main thread**. Examples:
+  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"`
+  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"`
+  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"`
+  - `/bentoo-dev:bentoo "run QA on the whole overlay"` → `qa-checker` sub-agent
+  - `/bentoo-dev:bentoo "clean the whole overlay"`
+  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"`
 
   Auto-trigger by description-matching still works — *"bump mesa to 26.0.5"*
   or *"package XYZ from .deb"* invokes the skill automatically without typing `/bentoo-dev:bentoo`.
-- **5 specialised sub-agents** at `agents/` — invoked via the `Agent` tool by the `bentoo` skill; each declares `effort`, `maxTurns`, `tools`, `disallowedTools`, `color`, and preloads the gotchas reference via `skills:` frontmatter.
+- **Writes inline, sub-agents only for reading.** A writer sub-agent must first
+  re-learn everything the main thread already knows; measured, that cost more
+  tokens and more time than doing the write inline, and `effort` above the
+  session default bought nothing. The one plugin sub-agent is `qa-checker`
+  (read-only, preloads the gotchas via `skills:`); the skill also fans out
+  independent read-only lookups to parallel sub-agents. No component sets `effort`.
 - **Deterministic hooks** covering 11 lifecycle events — see the full table under [Hooks](#hooks). The load-bearing ones:
   - `SessionStart` / `CwdChanged` (overlay auto-detect, cached as a bounded summary).
   - `PreToolUse` Bash (rm safety, with `deny`/`ask` decisions).
@@ -136,12 +141,8 @@ bentoo-dev/
 │   │       ├── edit.md
 │   │       ├── qa.md
 │   │       └── clean.md
-│   └── gotchas/SKILL.md            # internal: preloaded by sub-agents
-├── agents/                         # 5 sub-agents (delegated via Agent tool)
-│   ├── ebuild-creator.md
-│   ├── ebuild-editor.md
-│   ├── ebuild-bumper.md
-│   ├── overlay-maintainer.md
+│   └── gotchas/SKILL.md            # internal: preloaded by qa-checker
+├── agents/                         # read-only sub-agents only
 │   └── qa-checker.md
 ├── hooks/hooks.json                # SessionStart / CwdChanged / PreToolUse / PostToolUse / SubagentStop / Stop / PreCompact
 ├── monitors/monitors.json          # portage-elog + pkgcheck-watch (v2.1.105+)
@@ -186,13 +187,13 @@ bentoo-dev/
 | SessionEnd         | _(none)_                                      | `cleanup-cache.sh`                    | Drop the per-session overlay cache so the next session re-detects from scratch.               |
 | CwdChanged         | _(none)_                                      | `cache-overlay.sh`                    | Refresh cache when the user navigates between overlays.                                       |
 | UserPromptSubmit   | _(none)_                                      | `session-title.sh`                    | Auto-rename the session via `hookSpecificOutput.sessionTitle` for `/bentoo-dev:*` invocations. |
-| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `deny` rm of the only `.ebuild` in a dir; `ask` rm with orphan DIST risk.                     |
+| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `ask` before `rm`/`git rm` leaves an overlay package with no ebuild (operands only).         |
 | PreToolUse         | `Bash` + `if: Bash(git rm *)`                 | `safety-rm-check.sh`                  | Same gate for `git rm` (split entry — pipe-OR is not documented for `if:`).                   |
 | PostToolUse        | `Write\|Edit`                                 | `quick-lint.sh` + `manifest-reminder.sh` | Lint EAPI, copyright header + year, `eapply_user` (scoped to `src_prepare`), KEYWORDS, SLOT, LICENSE; remind on SRC_URI changes. |
 | PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | Classify `ebuild ... manifest` failures (network/checksum/404/perm) and suggest next steps.   |
 | PostToolUse        | `Bash` + `if: cp\|mv\|sed`                     | `quick-lint.sh` + `manifest-reminder.sh` | Catch `.ebuild` edits made via Bash (`cp`/`mv`/`sed`) that bypass `Write\|Edit`.            |
-| SubagentStop       | `ebuild-creator`                              | `ebuild-creator-validate.sh`          | Block stop if any newly-created package is missing `metadata.xml` or `Manifest`.              |
-| Stop               | _(any)_                                       | `manifest-stale-check.sh`             | Block turn end if a modified ebuild has a stale Manifest (skips `thin-manifests` overlays).   |
+| SubagentStop       | _(any)_                                       | `manifest-stale-check.sh`             | Same gate as Stop, over the ebuilds that subagent wrote (no-op for read-only agents).         |
+| Stop               | _(any)_                                       | `manifest-stale-check.sh`             | Block turn end while an ebuild this thread wrote has no DIST entry for its version, or its package lacks `metadata.xml`. |
 | StopFailure        | _(any)_                                       | `stopfailure-log.sh`                  | Log API-error terminations (rate limit, billing, max tokens) to `stop-failures.log`.           |
 | PreCompact         | _(any)_                                       | `precompact-reinject-overlay.sh`      | Re-inject the cached overlay identity so it survives conversation compaction.                  |
 
@@ -324,20 +325,19 @@ frontmatter, with `user-invocable: false`):
 10. `MY_P` / `MY_PN` for upstream naming mismatches
 11. `<stabilize-allarches/>` is grepped, not parsed — never write the literal token in `metadata.xml`, not even in a comment
 
-### Overlay bookkeeping the agents enforce
+### Overlay bookkeeping the procedures enforce
 
 Two rules that are not ebuild syntax but silently rot an overlay, wired into
-`ebuild-bumper` and `overlay-maintainer`:
+the `bump` and `clean` procedures:
 
 - **`pkgdev manifest` always takes an explicit target.** With no target it
   rewrites the Manifest of the entire overlay.
 - **`metadata/md5-cache` is regenerated per package after a bump**, when the
   overlay keeps one — otherwise the previous version's entry is orphaned and the
-  litter grows with every bump:
-  `egencache --repositories-configuration "$(portageq repos_config /)" --update --repo <repo> <cat>/<pkg>`.
-  `--repositories-configuration` is mandatory on a checkout that is not the path
-  Portage has registered; `PORTAGE_CONFIGROOT` / `PORTAGE_REPOSITORIES` are
-  ignored by `egencache`.
+  litter grows with every bump. `egencache --repositories-configuration` must be
+  given a repos config whose `location` is rewritten to the checkout —
+  `portageq repos_config /` alone names the registered path. The exact recipe is
+  in `skills/bentoo/references/bump.md` Step 6.
 
 ---
 

@@ -1,5 +1,5 @@
 {
-  "description": "bentoo-dev: deterministic safety, lint, and Manifest-staleness gates for Gentoo overlays. Every hook uses exec form (\"args\": []) so the command is spawned directly, with no shell to quote paths for.",
+  "description": "bentoo-dev: deterministic safety, lint, and Manifest-staleness gates for Gentoo overlays. Every hook uses exec form (\"args\": []) so the command is spawned directly, with no shell to quote paths for. File hooks carry `if: Write(*.ebuild)` / `if: Edit(*.ebuild)` so a non-ebuild write spawns no process at all. Verified live: an `if` rule matches only its own tool (Edit(...) never gates Write), and only the bare `*.ebuild` form matches files outside the cwd.",
   "hooks": {
     "SessionStart": [
       {
@@ -81,16 +81,37 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit",
+        "matcher": "Write",
         "hooks": [
           {
             "type": "command",
+            "if": "Write(*.ebuild)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
             "args": [],
             "statusMessage": "Linting ebuild…"
           },
           {
             "type": "command",
+            "if": "Write(*.ebuild)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(*.ebuild)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Edit(*.ebuild)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
             "args": [],
             "statusMessage": "Checking Manifest freshness…"
@@ -160,13 +181,12 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "ebuild-creator",
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/ebuild-creator-validate.sh",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-stale-check.sh",
             "args": [],
-            "statusMessage": "Verifying created package…"
+            "statusMessage": "Checking the subagent's Manifests…"
           }
         ]
       }

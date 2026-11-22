@@ -131,6 +131,7 @@ an "unknown eclass/category", check the master repos before flagging it.
 | https://www.gentoo.org/glep/glep-0042.html | GLEP 42 — News mechanism. |
 | https://www.gentoo.org/glep/glep-0074.html | GLEP 74 — Full-tree verification (Manifest). |
 | https://www.gentoo.org/glep/glep-0075.html | GLEP 75 — Split distfile mirror structure. |
+| https://www.gentoo.org/glep/glep-0084.html | GLEP 84 — Standard format for package.mask files. |
 
 ## 13. Policy and project governance
 

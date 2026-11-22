@@ -4,9 +4,8 @@ description: >
   Validates Gentoo ebuild quality. Checks EAPI, copyright, die statements,
   eapply_user, KEYWORDS, IUSE consistency, metadata.xml, and Manifest.
   Runs pkgcheck if available.
-model: haiku
-effort: low
-maxTurns: 10
+model: sonnet
+maxTurns: 30
 tools: Read, Bash, Glob, Grep
 disallowedTools: Write, Edit
 color: green
@@ -67,9 +66,9 @@ any flag referenced in dependency blocks or `use` calls appears in IUSE.
 Verify `metadata.xml` exists in the same package directory as the ebuild.
 - Fail: metadata.xml not found
 
-**Check D — Manifest present and GLEP 84 hashes**
+**Check D — Manifest present and GLEP 74 hashes**
 Verify `Manifest` exists in the same package directory. For each `DIST` line,
-verify the checksums use the current GLEP 84 set — **BLAKE2B and SHA512**. Flag
+verify the checksums use the current default set (Manifest format: GLEP 74) — **BLAKE2B and SHA512**. Flag
 deprecated hashes (`WHIRLPOOL`, `SHA256`, `MD5`, `RMD160`) unless the overlay's
 `manifest-hashes` in `metadata/layout.conf` explicitly overrides the default.
 - Fail: Manifest not found

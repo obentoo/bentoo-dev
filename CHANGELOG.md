@@ -7,6 +7,115 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Hook-cost and context-budget pass, measured against the bentoo overlay
+(583 ebuilds) with `hyperfine`. A second round comes from one month of real
+use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
+*(usage)* traces to defects or friction recorded in those sessions.
+
+### Breaking
+
+- **Writes run inline; the four writer sub-agents are gone.** `ebuild-creator`,
+  `ebuild-bumper`, `ebuild-editor` and `overlay-maintainer` are removed. Their
+  protocols are now the step-by-step procedures in
+  `skills/bentoo/references/{create,bump,edit,clean,bootstrap}.md`, which the
+  router carries out in the main thread. Measured by the maintainer: a writer
+  sub-agent first re-learns all the context the main thread already holds, and
+  doing the write inline cut token use and total run time drastically. One
+  month of bentoo use says the same: writer runs stopped at their turn limit and
+  handed back partial work (creator 76 %, bumper 37 %), and the main agent kept
+  bypassing them because "delegating would redo the whole investigation".
+  Sub-agents stay for **reading and exploration**: `qa-checker`, plus parallel
+  read-only fan-out (upstream versions, license surveys, parity sweeps).
+- **No component sets `effort`** (router skill, `qa-checker`). Levels above the
+  session default brought no measurable gain.
+- **`ebuild-creator-validate.sh` removed.** Its `metadata.xml` check moved into
+  the Stop gate (`manifest-stale-check.sh`), which now also covers inline
+  creates. SubagentStop runs the same gate for every agent type, over what that
+  subagent wrote; read-only agents make it a no-op.
+
+### Fixed (usage)
+
+- **`safety-rm-check.sh` asked/denied on commands that removed no ebuild** —
+  ~18 false blocks across the month: `rm -rf $PORTAGE_TMPDIR; ebuild x.ebuild
+  clean install`, `diff …/x.ebuild`, `ls *.ebuild`, `/tmp/zed-gen.ebuild`, and
+  `cp a.ebuild b.ebuild && git rm a.ebuild`. It now splits the command into
+  simple commands, takes only `rm` / `git [-C dir] rm` operands, follows `cd`,
+  ignores files outside an overlay, and counts ebuilds created earlier in the
+  same command. Emptying a package now **asks** instead of denying: a
+  deliberate package drop had to be run by hand.
+- **The `ebuild-creator` SubagentStop check never ran.** Its matcher was
+  `ebuild-creator`; plugin agents report `bentoo-dev:ebuild-creator` (verified
+  live). 0 of 26 creator runs were validated. Superseded: the check now lives in
+  the Stop gate, and SubagentStop no longer filters by agent name.
+- **Stop gate blocked on other threads' work**: a package a subagent was still
+  writing, or another concurrent session's untracked package. Touched-ebuild
+  sets are now keyed by `session_id` and `agent_id`: Stop checks the main
+  thread's writes, SubagentStop checks that subagent's. The `git status` source
+  was dropped for the same reason.
+- **`quick-lint.sh` false errors**: on bentoo's tree it reported 351 errors, 349
+  false. Accepted now: an eclass `*_src_prepare` call (cmake, distutils-r1,
+  xorg-3…); SLOT/LICENSE assigned by an inherited eclass, followed through the
+  eclass's own `inherit`s (qt6-build, kernel-install, gstreamer-meson…); SLOT
+  set inside an `if`; `LICENSE+=`; a `}` at column 0 inside a `sed` script.
+  Remaining: 2 real errors (a comment above the copyright line).
+- **`quick-lint.sh` missed an indented `KEYWORDS` in a live ebuild** set
+  outside a `PV == 9999` branch.
+- **`egencache` recipe (bump / clean procedures) targeted the wrong tree**: `portageq repos_config /` yields the registered location, not
+  the checkout. The recipe now rewrites `location` for the repo and checks
+  `git status` for entries rewritten outside the target.
+- **`PYTHON_COMPAT=( python3_{11..14} )`** in 9 places: `python3_11` is in
+  `_PYTHON_HISTORICAL_IMPLS`. Now `python3_{12..15}`, the most common value in
+  `::gentoo` (checked against `_PYTHON_ALL_IMPLS` on 2026-12-05); drop
+  `python3_15` when a dependency does not support it yet.
+
+### Changed (usage)
+
+- **`qa-checker`** moves from haiku/low/10 turns to sonnet/30 turns: it stopped
+  at its limit in 93 % of runs, and two of its PASS verdicts skipped the
+  riskiest checks.
+- **SessionEnd** removes the session's touched-ebuild sets, and any older than
+  7 days.
+
+### Fixed
+
+- **Stop gate never caught a bump on a thin-manifests overlay.** It compared
+  mtimes and then discarded the result under `thin-manifests = true`, so
+  `cp foo-1.0.ebuild foo-1.1.ebuild` without `ebuild … manifest` passed. The
+  gate now asks whether a `DIST` line carries the new version's distfile
+  (pinned commit, else `${PV}`). On bentoo's committed tree the check flags 4 of
+  291 `SRC_URI` ebuilds (1.4 %), and only fires for ebuilds touched in the session.
+- **Manifest reminder fired on every edit of any ebuild with `SRC_URI`**, including
+  dependency edits that need no Manifest run. It now uses the same check.
+- **`sed -n …`, and the source side of `cp`, were linted and "reminded".** Bash
+  targets now count only when the command changed them (ctime ≤ 15 s).
+- **Relative paths reported the package as `.`** and suggested a cwd-dependent
+  `ebuild … manifest`; hook targets are now absolute.
+- **GLEP citation:** Manifest hashes cite GLEP 74, not GLEP 84. GLEP 84
+  (`package.mask` format) is now cited where it applies, in the `mask` intent.
+
+### Changed
+
+- **`manifest-stale-check.sh` (Stop, every turn):** checks only the ebuilds the
+  thread itself wrote, instead of grepping the whole tree. Inside bentoo it went from 251 ms to 11 ms per turn. Outside an overlay it
+  no longer runs `find -maxdepth 4`, which took it from 117 ms to 4.6 ms in `$HOME`.
+- **`monitor-pkgcheck.sh`:** the first scan records a baseline and emits one
+  summary line. Later scans emit only new findings (capped at 20). Before, the
+  first scan put 1,338 lines (~115 KB, 619 standing findings) into context. Scans
+  now run only when HEAD or `git status` changed, at `nice`/`ionice` idle
+  priority. Each scan costs about 8–10 s of CPU.
+- **`ebuild-creator-validate.sh`:** one `find -mmin -5` instead of a `stat` per
+  ebuild, which took it from 306 ms to 12 ms.
+- **`hooks.json`:** the file hooks are split per tool and carry
+  `if: Write(*.ebuild)` / `if: Edit(*.ebuild)`, so a non-ebuild write spawns no
+  process. Verified live: an `if` rule matches only its own tool name, and only
+  the bare `*.ebuild` form matches files outside the cwd.
+
+### Added
+
+- `tests/hooks.bats`: 21 behavioural tests (Manifest + metadata gate,
+  safety-rm, quick-lint, plugin layout, monitor), most replaying commands from
+  real sessions.
+
 ## [0.4.0] — 2026-11-18
 
 Translation release. The README and the one hook message a person reads are

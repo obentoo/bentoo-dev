@@ -277,7 +277,7 @@ EANT_BUILD_TARGET="jar"
 ### PYTHON_COMPAT Array
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )  # supports python 3.11-3.14
+PYTHON_COMPAT=( python3_{12..15} )  # supports python 3.12-3.15
 PYTHON_COMPAT=( python3_12 python3_13 )  # specific versions only
 ```
 
@@ -295,7 +295,7 @@ PYTHON_COMPAT=( python3_12 python3_13 )  # specific versions only
 
 ```bash
 EAPI=8
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 DISTUTILS_USE_PEP517=setuptools
 
 inherit distutils-r1

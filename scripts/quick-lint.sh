@@ -5,7 +5,7 @@
 #     PostToolUse on Write|Edit  -> target comes from tool_input.file_path
 #     PostToolUse on Bash(cp|mv|sed …) -> targets are parsed out of
 #       tool_input.command. Without this, the Bash matchers silently no-op and
-#       the ebuild-bumper flow (whose Step 2 is `cp old.ebuild new.ebuild`)
+#       the bump procedure (whose Step 2 is `cp old.ebuild new.ebuild`)
 #       runs with no lint at all.
 #     Output: hookSpecificOutput.additionalContext, exit 0. PostToolUse cannot
 #     block — the write already happened — so findings surface as context.
@@ -25,6 +25,36 @@ set -euo pipefail
 LINT_ERRORS=()
 LINT_WARNINGS=()
 
+# eclass_sets <ebuild> <VAR> -> 0 when an inherited eclass (followed through its
+# own `inherit` lines) assigns VAR at global scope. qt6-build, kernel-install,
+# gstreamer-meson and others set SLOT and/or LICENSE themselves, and flagging
+# those ebuilds trained the reader to ignore the check. Eclasses are looked up
+# in the ebuild's overlay, then in the gentoo repository.
+ECLASS_DIRS=()
+eclass_sets() {
+    local eb="$1" var="$2" root e f
+    local -a queue=() seen=()
+    if (( ${#ECLASS_DIRS[@]} == 0 )); then
+        root=$(hook_overlay_root "$eb" 2>/dev/null) && [[ -d "$root/eclass" ]] && ECLASS_DIRS+=("$root/eclass")
+        ECLASS_DIRS+=("${BENTOO_DEV_GENTOO_REPO:-/var/db/repos/gentoo}/eclass")
+    fi
+    read -ra queue <<<"$(sed -nE 's/^[[:space:]]*inherit[[:space:]]+//p' "$eb" | tr '\n' ' ')"
+    while (( ${#queue[@]} > 0 )); do
+        e="${queue[0]}"; queue=("${queue[@]:1}")
+        [[ " ${seen[*]-} " == *" $e "* ]] && continue
+        seen+=("$e")
+        (( ${#seen[@]} > 25 )) && return 1
+        for f in "${ECLASS_DIRS[@]/%//$e.eclass}"; do
+            [[ -f "$f" ]] || continue
+            grep -qE "^[[:space:]]*(${var}\\+?=|: \"?\\$\\{${var}:=)" "$f" && return 0
+            read -ra more <<<"$(sed -nE 's/^[[:space:]]*inherit[[:space:]]+//p' "$f" | tr '\n' ' ')"
+            queue+=(${more[@]+"${more[@]}"})
+            break
+        done
+    done
+    return 1
+}
+
 # lint_ebuild <path> -> populates LINT_ERRORS / LINT_WARNINGS
 lint_ebuild() {
     local eb="$1" base body
@@ -33,39 +63,51 @@ lint_ebuild() {
     base=$(basename -- "$eb")
 
     grep -q '^EAPI=' "$eb" || LINT_ERRORS+=("Missing EAPI declaration")
+    local first
+    first=$(head -1 -- "$eb")
 
-    head -1 "$eb" | grep -q '^# Copyright' \
+    grep -q '^# Copyright' <<<"$first" \
         || LINT_ERRORS+=("Missing copyright header on line 1")
 
     # PMS: an overridden src_prepare must run `default` or `eapply_user`,
     # otherwise /etc/portage/patches is silently ignored. The check is scoped to
     # the function body — a file-wide grep for "default" is satisfied by any
     # `--enable-default-foo` elsewhere in the ebuild and reports a false pass.
+    # An eclass's own `<eclass>_src_prepare` (cmake_src_prepare,
+    # distutils-r1_src_prepare, …) runs eapply_user itself — and with cmake,
+    # replacing it by `default` is the bug, not the fix.
     if grep -qE '^[[:space:]]*src_prepare\(\)' "$eb"; then
-        body=$(awk '/^[[:space:]]*src_prepare\(\)/{f=1} f{print} f&&/^\}/{exit}' "$eb")
-        grep -qE '(^|[[:space:];&|])(default|eapply_user)([[:space:]]*(;|$))' <<<"$body" \
-            || LINT_ERRORS+=("src_prepare() overridden without eapply_user or default")
+        body=$(awk '/^[[:space:]]*src_prepare\(\)/{f=1} f{print} f&&/^\}[[:space:]]*$/{exit}' "$eb")
+        grep -qE '(^|[[:space:];&|])(default|eapply_user|[[:alnum:]_.-]+_src_prepare)([[:space:]]|;|$)' <<<"$body" \
+            || LINT_ERRORS+=("src_prepare() overridden without eapply_user, default or an eclass *_src_prepare")
     fi
 
     # Live ebuilds carry no KEYWORDS at all; a keyworded 9999 is installable by
     # accident on a plain ~arch profile.
+    # Templates keyword only the non-9999 branch of an `if [[ ${PV} == 9999 ]]`,
+    # so an indented KEYWORDS there is fine; a keyworded live file is not.
     if [[ "$base" == *9999* ]] && grep -qE '^KEYWORDS="[^"]+"' "$eb"; then
         LINT_ERRORS+=("Live ebuild (9999) must have empty KEYWORDS")
+    elif [[ "$base" == *9999* ]] && grep -qE '^[[:space:]]+KEYWORDS="[^"]+"' "$eb" \
+         && ! grep -qE '^[[:space:]]*if[[:space:]].*(PV|9999)' "$eb"; then
+        LINT_ERRORS+=("Live ebuild (9999) sets KEYWORDS outside a PV==9999 conditional")
     fi
 
     # Copyright year: a stale header is a QA warning, not a build failure.
-    if head -1 "$eb" | grep -q '^# Copyright' \
-       && ! head -1 "$eb" | grep -q "$(date +%Y)"; then
+    if grep -q '^# Copyright' <<<"$first" \
+       && ! grep -q "$(date +%Y)" <<<"$first"; then
         LINT_WARNINGS+=("Copyright year does not include $(date +%Y)")
     fi
 
     # SLOT is mandatory in EAPI 8 — there is no implicit default.
-    grep -q '^SLOT=' "$eb" || LINT_ERRORS+=("Missing SLOT declaration")
+    if ! grep -qE '^[[:space:]]*SLOT=' "$eb" && ! eclass_sets "$eb" SLOT; then
+        LINT_ERRORS+=("Missing SLOT declaration")
+    fi
 
     # LICENSE is mandatory too, except for package classes that install no
     # files: virtual/*, acct-user/*, acct-group/*. Flagging those would train
     # the reader to ignore the check.
-    if ! grep -q '^LICENSE=' "$eb"; then
+    if ! grep -qE '^[[:space:]]*LICENSE\+?=' "$eb" && ! eclass_sets "$eb" LICENSE; then
         category=$(basename -- "$(dirname -- "$(dirname -- "$(readlink -f -- "$eb")")")")
         case "$category" in
             virtual|acct-user|acct-group) : ;;

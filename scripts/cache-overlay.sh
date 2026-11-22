@@ -3,7 +3,7 @@
 # (or on cwd change) and caches the result under ${CLAUDE_PLUGIN_DATA}/overlay.json.
 #
 # The cache carries both structured fields (consumed by monitor-pkgcheck.sh,
-# ebuild-creator-validate.sh, manifest-stale-check.sh) and the rendered
+# manifest-stale-check.sh, precompact-reinject-overlay.sh) and the rendered
 # `summary` text, so the `bentoo` skill can inject overlay context from the
 # cache instead of re-running detect-overlay.sh on every invocation.
 #

@@ -288,7 +288,7 @@ SRC_URI="
 **When to use**: Python is needed only at BUILD time (e.g., for code generation, documentation build). Not needed at runtime.
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 inherit python-any-r1
 
 BDEPEND="${PYTHON_DEPS}
@@ -307,7 +307,7 @@ python_check_deps() {
 **When to use**: Package installs Python scripts/modules that require exactly ONE Python version at runtime.
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 inherit python-single-r1
 
 REQUIRED_USE="${PYTHON_REQUIRED_USE}"
@@ -330,7 +330,7 @@ src_install() {
 **When to use**: Package supports multiple Python versions simultaneously (e.g., a library that installs to multiple python3.X directories).
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 inherit python-r1
 
 REQUIRED_USE="${PYTHON_REQUIRED_USE}"
@@ -357,7 +357,7 @@ python_install() {
 - `distutils_enable_tests pytest` — sets up test phase
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 DISTUTILS_USE_PEP517=setuptools
 
 inherit distutils-r1

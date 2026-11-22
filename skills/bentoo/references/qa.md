@@ -1,6 +1,6 @@
 # Reference: qa
 
-Operational detail for the `qa` intent (read-only ebuild validation) of the `bentoo` skill.
+Procedure for the `qa` intent (read-only ebuild validation) of the `bentoo` skill.
 
 ## Sub-agent
 
@@ -30,8 +30,11 @@ If the user does not specify, ask whether this is a single package or the whole 
   `eapply_user`, empty KEYWORDS on 9999, SLOT, LICENSE) come from
   `scripts/quick-lint.sh --json` in **a single batch call** — the sub-agent must
   not reproduce them by reading each ebuild with the model.
-- The `qa-checker` sub-agent is configured in `agents/qa-checker.md` and can run
-  on a lighter model (haiku) when desired.
+- QA is read-only, so it is the one intent that delegates: `qa-checker` gets a
+  clean context for a whole-overlay audit and keeps the scan output out of the
+  main thread. For one or two ebuilds you just wrote, running
+  `quick-lint.sh --json` and `pkgcheck scan <cat>/<pkg>` inline is cheaper —
+  you already hold the context a sub-agent would have to rebuild.
 
 ## Post-action
 

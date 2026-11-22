@@ -1,10 +1,8 @@
 # Reference: bootstrap
 
-Operational detail for the `bootstrap` intent (create a new Gentoo overlay from scratch) of the `bentoo` skill.
-
-## Sub-agent
-
-`overlay-maintainer`
+Procedure for the `bootstrap` intent (create a new Gentoo overlay from scratch)
+of the `bentoo` skill. It runs **inline, in the main thread** — see "Why inline"
+in `SKILL.md`.
 
 ## What a minimal overlay needs
 
@@ -32,7 +30,7 @@ cache-formats = md5-dict
 
 - `masters` lists the inherited repos (at least `gentoo`; some overlays master others, e.g. `gentoo guru`).
 - `thin-manifests = true` is the modern default for an overlay (the Manifest carries DIST entries only).
-- `manifest-hashes` follows GLEP 84 (BLAKE2B + SHA512).
+- `manifest-hashes` uses the current default set, BLAKE2B + SHA512 (GLEP 74 Manifest format).
 
 ### `profiles/repo_name`
 
@@ -46,23 +44,20 @@ itself, with 54 categories in use, does not have this file. Create it only when
 there is a genuinely new category — a file listing inherited categories adds
 nothing and becomes one more thing that can drift.
 
-## Payload to sub-agent
+## Inputs
 
-Invoke `overlay-maintainer` through the `Agent` tool with:
-
-1. **Task**: `bootstrap`
-2. **Overlay path**: root directory to create the structure in (confirm it is empty, or at least not already an overlay)
-3. **Repo name**: the desired name (`profiles/repo_name`)
-4. **Masters**: the masters list (default `gentoo`)
-5. **Manifest mode**: `thin` (default) or `thick`
-6. **Profile content**: the profile markdown loaded by the skill
+1. **Overlay path**: root directory for the structure (empty, or at least not
+   already an overlay)
+2. **Repo name**: `profiles/repo_name`
+3. **Masters**: default `gentoo`
+4. **Manifest mode**: `thin` (default) or `thick`
 
 ## Required arguments
 
 - Path of the new overlay
 - Repository name
 
-If either is missing, ask the user before delegating. Confirm the path does not already hold a `metadata/layout.conf` — never overwrite an existing overlay.
+If either is missing, ask the user first. Confirm the path does not already hold a `metadata/layout.conf` — never overwrite an existing overlay.
 
 ## Post-action
 

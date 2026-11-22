@@ -1,14 +1,31 @@
 # Reference: create
 
-Operational detail for the `create` intent (author a new ebuild) of the `bentoo` skill.
+Procedure for the `create` intent (author a new ebuild) of the `bentoo` skill.
+It runs **inline, in the main thread** — see "Why inline" in `SKILL.md`.
 
-## Sub-agent
+## Required arguments
 
-`ebuild-creator`
+- `<category/package>` (e.g. `dev-libs/foo`)
+- `<version>` (e.g. `1.2.3` or `0_p20260427`)
+- The upstream source (URL, git repo, .deb path, AppImage path)
 
-## Template selection
+If any is missing, ask the user before starting.
 
-Determine the package type from the upstream source and pick the template under `${CLAUDE_PLUGIN_ROOT}/assets/templates/`:
+## Step 1 — Analyze upstream
+
+Determine:
+- Build system: cmake / meson / autotools (configure.ac) / cargo (Cargo.toml) /
+  go (go.mod) / python (pyproject.toml, setup.py) / ruby / perl / makefile
+- License: LICENSE, COPYING, or package metadata
+- Homepage: canonical upstream URL
+- Dependencies: runtime libs, build tools, optional features
+- Exact version string to package
+
+When several upstream facts are independent (latest version, license, deps of
+a large tree), fan them out to read-only sub-agents in parallel — that is what
+sub-agents are good at. The writing below stays here.
+
+## Step 2 — Select the template
 
 | Upstream                       | Template                       |
 |--------------------------------|--------------------------------|
@@ -28,32 +45,64 @@ Determine the package type from the upstream source and pick the template under 
 | System user (acct-user)        | `acct-user.ebuild`             |
 | System group (acct-group)      | `acct-group.ebuild`            |
 
-For EAPI 9 (on overlays that allow it), export `EAPI=9` before calling
-`render-template.sh` — see `references/eapi9-migration.md`.
+All live under `${CLAUDE_PLUGIN_ROOT}/assets/templates/`. Read the template
+before filling it in.
 
-## Payload to sub-agent
+## Step 3 — Render the ebuild
 
-Invoke `ebuild-creator` through the `Agent` tool with:
+```
+${CLAUDE_PLUGIN_ROOT}/scripts/render-template.sh \
+    "${CLAUDE_PLUGIN_ROOT}/assets/templates/<chosen>.ebuild" \
+    --env \
+    DESCRIPTION="..." HOMEPAGE="..." LICENSE="..." \
+    --out "<overlay>/<category>/<package>/<package>-<version>.ebuild"
+```
 
-1. **Task**: create an ebuild for `<category/package>` version `<version>`
-2. **Profile content**: the profile markdown loaded by the skill
-3. **Template path**: absolute path of the chosen template (the sub-agent uses this one; it does not re-pick)
-4. **User context**: the original request (`$ARGUMENTS`), upstream URLs, branch/tag, and so on
+`render-template.sh` substitutes `@@YEAR@@`, `@@EAPI@@`, `@@MAINTAINER_*@@`,
+`@@KEYWORDS@@` from the plugin `userConfig` (`CLAUDE_PLUGIN_OPTION_*`).
+`@@EAPI@@` defaults to 8; export `EAPI=9` only when the overlay allows it
+(`eapis-banned` / `eapis-deprecated` in `metadata/layout.conf`, and every
+inherited eclass lists 9 in `@SUPPORTED_EAPIS`) — see
+`references/eapi9-migration.md`.
 
-> The 11 gotchas are already preloaded into `ebuild-creator` via
-> `skills: [bentoo-dev:gotchas]` — do not pass `gotchas.md` in the payload.
+Then fill in the package-specific parts (DEPEND/RDEPEND/BDEPEND, phase tweaks).
 
-## Required arguments
+- **Delete a variable line rather than leaving it empty.** `IUSE=""`,
+  `DEPEND=""` and friends are pkgcheck `EmptyGlobalAssignment`. Remove the
+  surrounding blank line too, or you trade it for `DoubleEmptyLine`.
+- A live (9999) ebuild carries no KEYWORDS; the live/snapshot template only
+  keywords the non-9999 branch.
 
-Before delegating, make sure you have:
-- `<category/package>` (e.g. `dev-libs/foo`)
-- `<version>` (e.g. `1.2.3` or `0_p20260427`)
-- The upstream source (URL, git repo, .deb path, AppImage path)
+## Step 4 — metadata.xml
 
-If any is missing, ask the user before delegating.
+From `${CLAUDE_PLUGIN_ROOT}/assets/templates/metadata.xml`:
+- `<maintainer type="…">` with `<email>` and `<name>` from
+  `CLAUDE_PLUGIN_OPTION_MAINTAINER_EMAIL` / `_NAME` / `_TYPE`, falling back to
+  the loaded overlay profile
+- `<longdescription>` summarizing the package
+- a `<use>` entry for every flag in IUSE
+- `<upstream>` with the homepage / bug tracker when known
 
-## Post-action
+## Step 5 — Directory layout
 
-1. Confirm that `ebuild + metadata.xml + Manifest` were all created.
-2. Present the absolute paths to the user for a final review.
-3. If `pkgcheck` is available, suggest running the `qa` intent next.
+Create `<category>/<package>/` under the overlay root the user named. Create
+`files/` only when patches or auxiliary files are needed.
+
+## Step 6 — Manifest
+
+`ebuild <path-to-ebuild> manifest` — must exit 0. On failure, fix SRC_URI or
+network access before going on. The Stop hook blocks the turn while a written
+ebuild still has no DIST entry for its version, or a package directory you
+wrote has no `metadata.xml` / `Manifest`.
+
+## Step 7 — Report
+
+Every file created (absolute paths) and the key decisions: build system,
+eclasses, USE flags, anything non-obvious. Suggest the `qa` intent next.
+
+## References to load only when the situation applies
+
+- Choosing an eclass → `${CLAUDE_PLUGIN_ROOT}/references/eclass-guide.md`
+- Go, Rust, Java, Python, Ruby, Perl, Electron → `${CLAUDE_PLUGIN_ROOT}/references/language-ecosystems.md`
+- USE-conditional / REQUIRED_USE / slot deps → `${CLAUDE_PLUGIN_ROOT}/references/dependency-syntax.md`
+- Canonical Gentoo docs → `${CLAUDE_PLUGIN_ROOT}/references/external-docs.md`

@@ -184,12 +184,12 @@
     ]
   },
   {
-    "hook": "ebuild-creator-validate",
-    "name": "subagent-stop-block-incomplete-package",
-    "scenario": "ebuild-creator subagent finishes but the new package directory is missing metadata.xml.",
+    "hook": "manifest-stale-check",
+    "name": "stop-block-package-without-metadata",
+    "scenario": "A package directory written this turn (inline create) has its ebuild and Manifest but no metadata.xml.",
     "assertions": [
       "Hook stdout contains {\"decision\":\"block\", ...}",
-      "reason mentions 'missing: metadata.xml'",
+      "reason names <cat>/<pkg> and says 'no metadata.xml'",
       "Exit code 0",
       "stop_hook_active=true short-circuits the hook"
     ]
@@ -222,7 +222,7 @@
   {
     "hook": "quick-lint",
     "name": "lint-fires-on-bash-cp",
-    "scenario": "PostToolUse payload for `Bash(cp old.ebuild new.ebuild)`. A Bash payload carries tool_input.command, never tool_input.file_path — and this is the ebuild-bumper's Step 2, so a hook reading only file_path covers nothing.",
+    "scenario": "PostToolUse payload for `Bash(cp old.ebuild new.ebuild)`. A Bash payload carries tool_input.command, never tool_input.file_path — and this is Step 2 of the bump procedure, so a hook reading only file_path covers nothing.",
     "assertions": [
       "Targets are parsed out of tool_input.command, not tool_input.file_path",
       "Both the source and the destination .ebuild are linted",
@@ -261,13 +261,12 @@
     ]
   },
   {
-    "hook": "ebuild-creator-validate",
-    "name": "inconclusive-is-not-a-pass",
-    "scenario": "SubagentStop fires but no package under the searched roots was modified in the last 5 minutes.",
+    "hook": "manifest-stale-check",
+    "name": "only-this-threads-writes",
+    "scenario": "Another session (different session_id), or a still-running subagent (agent_id set), wrote a bump whose Manifest is not regenerated yet.",
     "assertions": [
-      "Output must NOT claim 'validation passed'",
-      "additionalContext states the run was INCONCLUSIVE and that 0 packages were examined",
-      "The subagent's cwd (its worktree under `isolation: worktree`) is searched in addition to the cached overlay root",
+      "Main-thread Stop of this session emits nothing",
+      "SubagentStop for that agent_id blocks naming the ebuild",
       "Exit code 0"
     ]
   },

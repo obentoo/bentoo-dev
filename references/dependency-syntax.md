@@ -226,7 +226,7 @@ RDEPEND="
 ## Python: PYTHON_USEDEP and PYTHON_DEPS
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 inherit python-single-r1   # or python-r1, distutils-r1
 
 # For python-single-r1 packages:

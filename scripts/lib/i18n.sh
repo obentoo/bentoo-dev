@@ -30,28 +30,33 @@
 # shellcheck disable=SC2034  # the catalogs are read through a nameref
 
 declare -gA I18N_en=(
-    [rm.ask.recursive]="recursive or globbed rm near .ebuild files — confirm it will not empty a package directory"
-    [rm.ask.orphan_dist]="{target} removal would orphan DIST entries in {manifest} — confirm rm + manifest regenerate"
+    [rm.ask.last_ebuild]="{pkg} would be left with no ebuild — confirm this is a deliberate package removal"
+    [rm.ask.glob]="globbed rm of ebuilds in {dir} — confirm it will not empty a package directory"
+    [rm.ask.recursive]="recursive rm of {path} removes overlay ebuilds — confirm this is a deliberate package removal"
 )
 
 declare -gA I18N_pt_BR=(
-    [rm.ask.recursive]="rm recursivo ou com glob perto de arquivos .ebuild — confirme que ele não vai esvaziar um diretório de pacote"
-    [rm.ask.orphan_dist]="a remoção de {target} deixaria entradas DIST órfãs em {manifest} — confirme o rm e a regeneração do Manifest"
+    [rm.ask.last_ebuild]="{pkg} ficaria sem nenhum ebuild — confirme que a remoção do pacote é intencional"
+    [rm.ask.glob]="rm com glob de ebuilds em {dir} — confirme que ele não vai esvaziar um diretório de pacote"
+    [rm.ask.recursive]="rm recursivo de {path} remove ebuilds do overlay — confirme que a remoção do pacote é intencional"
 )
 
 declare -gA I18N_es=(
-    [rm.ask.recursive]="rm recursivo o con glob cerca de archivos .ebuild — confirme que no vaciará un directorio de paquete"
-    [rm.ask.orphan_dist]="la eliminación de {target} dejaría huérfanas las entradas DIST en {manifest} — confirme el rm y la regeneración del Manifest"
+    [rm.ask.last_ebuild]="{pkg} quedaría sin ningún ebuild — confirme que la eliminación del paquete es intencionada"
+    [rm.ask.glob]="rm con glob de ebuilds en {dir} — confirme que no vaciará un directorio de paquete"
+    [rm.ask.recursive]="rm recursivo de {path} elimina ebuilds del overlay — confirme que la eliminación del paquete es intencionada"
 )
 
 declare -gA I18N_ru=(
-    [rm.ask.recursive]="рекурсивный rm или rm с glob-шаблоном рядом с файлами .ebuild — убедитесь, что каталог пакета не опустеет"
-    [rm.ask.orphan_dist]="удаление {target} оставит осиротевшие записи DIST в {manifest} — подтвердите rm и повторную генерацию Manifest"
+    [rm.ask.last_ebuild]="в {pkg} не останется ни одного ebuild — подтвердите, что пакет удаляется намеренно"
+    [rm.ask.glob]="rm с glob-шаблоном для ebuild в {dir} — убедитесь, что каталог пакета не опустеет"
+    [rm.ask.recursive]="рекурсивный rm {path} удаляет ebuild из оверлея — подтвердите, что пакет удаляется намеренно"
 )
 
 declare -gA I18N_zh_CN=(
-    [rm.ask.recursive]="在 .ebuild 文件附近执行递归或带通配符的 rm — 请确认它不会清空软件包目录"
-    [rm.ask.orphan_dist]="删除 {target} 会使 {manifest} 中的 DIST 条目成为孤立条目 — 请确认 rm 并重新生成 Manifest"
+    [rm.ask.last_ebuild]="{pkg} 将不再有任何 ebuild — 请确认这是有意删除该软件包"
+    [rm.ask.glob]="对 {dir} 中的 ebuild 执行带通配符的 rm — 请确认它不会清空软件包目录"
+    [rm.ask.recursive]="递归 rm {path} 会删除 overlay 中的 ebuild — 请确认这是有意删除该软件包"
 )
 
 # Languages that have a catalog, in the order the tests check them.
