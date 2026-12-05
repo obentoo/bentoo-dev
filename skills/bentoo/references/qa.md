@@ -36,6 +36,17 @@ If the user does not specify, ask whether this is a single package or the whole 
   `quick-lint.sh --json` and `pkgcheck scan <cat>/<pkg>` inline is cheaper —
   you already hold the context a sub-agent would have to rebuild.
 
+## Deeper checks (on request, or when a finding points there)
+
+- Does it resolve? `${CLAUDE_PLUGIN_ROOT}/scripts/pretend-resolve.sh --overlay <checkout> =<cat>/<pkg>-<ver>`
+- Do its distfiles download and match? `${CLAUDE_PLUGIN_ROOT}/scripts/verify-distfile.sh <ebuild>`
+- Stale CRATES / Go vendor tarball? `${CLAUDE_PLUGIN_ROOT}/scripts/refresh-crates.sh <ebuild>`
+- Does it build? `${CLAUDE_PLUGIN_ROOT}/scripts/prove-build.sh <ebuild> --until=install`
+  (not read-only on disk — it uses a private work dir — but merges nothing)
+
+Run `pkgcheck scan` only in a checkout you own: it rewrites md5-cache in the
+tree it scans.
+
 ## Post-action
 
 Present to the user:

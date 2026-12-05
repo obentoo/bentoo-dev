@@ -43,6 +43,30 @@ Do not refactor unrelated code.
   variable is updated; a `->` rename has both URL and target updated.
 - Keep the previous KEYWORDS; add arches only when asked.
 
+## Step 3b — Bundled dependencies (Rust / Go)
+
+A Rust or Go bump is not finished when PV changed: `CRATES` / `GIT_CRATES` must
+match the **new** `Cargo.lock`, and a Go vendor/deps tarball must match the new
+`go.sum`. Copying the previous list compiles nothing offline — and a lock that
+did not change between versions does not prove the old list was ever right.
+
+```
+${CLAUDE_PLUGIN_ROOT}/scripts/refresh-crates.sh <new-ebuild>          # check
+${CLAUDE_PLUGIN_ROOT}/scripts/refresh-crates.sh --apply <new-ebuild>  # Rust: rewrite CRATES
+```
+
+It downloads only the main tarball, unpacks it, compares, and with `--apply`
+runs `pycargoebuild -i <ebuild> <extracted-dir>` (in place: CRATES, GIT_CRATES,
+crate LICENSE+= only — run it **before** editing other variables of a snapshot
+bump). Exit 3 = still stale; for Go it says when a new vendor/deps tarball must
+be built and published.
+
+**Pinned partners.** If this package and another are pinned to each other by
+`${PV}` (`~cat/b-${PV}`, `=cat/b-${PV}*` in either direction — a library and
+its bindings, a `-bin` and its data, mesa and mesa_clc), bump them together in
+the same change. `quick-lint.sh` warns when the partner at that version is
+missing from the overlay.
+
 ## Step 4 — Remove old versions (only if asked)
 
 Confirm the new ebuild exists and is valid first. Never remove the only ebuild
@@ -56,29 +80,40 @@ explicit target (a bare `pkgdev manifest` at the root rewrites every Manifest);
 fetch failure means SRC_URI or network. Under thin-manifests the old DIST entry is replaced
 automatically; do not edit the Manifest by hand.
 
+A fetch failure, or a hash that differs from what upstream should serve:
+`${CLAUDE_PLUGIN_ROOT}/scripts/verify-distfile.sh <new-ebuild>` downloads every
+URI with GET (never HEAD), compares size + BLAKE2B + SHA512 with the Manifest,
+names 404s and geo-redirects, and suggests fallback URIs.
+
 ## Step 6 — md5-cache (only if the overlay ships `metadata/md5-cache/`)
 
 The bump orphaned the previous version's entry; Portage never cleans it up.
 
 ```
-conf=$(portageq repos_config / | awk -v loc="<overlay-checkout>" \
-    '/^\[/{s=($0=="[<repo-name>]")} s&&/^location[[:space:]]*=/{print "location = " loc; next} {print}')
-egencache --repositories-configuration "$conf" --update --repo <repo-name> <category>/<package>
-git -C <overlay-checkout> status --porcelain -- metadata/
+${CLAUDE_PLUGIN_ROOT}/scripts/egencache-checkout.sh --revert <overlay-checkout> <category>/<package>
 ```
 
-Three traps, all load-bearing:
-- `portageq repos_config /` alone names the **registered** location (e.g.
-  `/var/db/repos/<repo>`), not the checkout you are editing — hence the `awk`
-  that rewrites `location` for this repo only. `PORTAGE_CONFIGROOT` and
-  `PORTAGE_REPOSITORIES` are ignored by `egencache`.
-- Always pass the explicit `<category>/<package>`; without it egencache walks
-  the whole overlay.
-- egencache can still rewrite files outside the target (other md5-cache
-  entries, `profiles/use.local.desc`). Restore anything outside
-  `<category>/<package>` that `git status` shows.
+It writes a complete repos.conf whose `location` for this repo is the checkout
+(the registered location is usually the synced copy; `PORTAGE_CONFIGROOT` and
+`PORTAGE_REPOSITORIES` are ignored by egencache), runs egencache with a private
+`--config-root` (the host profile may live in the synced copy), treats an
+error printed with exit 0 as a failure, and lists every md5-cache /
+`use.local.desc` change outside `<category>/<package>`; `--revert` restores
+those (only files this run changed). Exit 3 without `--revert` means
+out-of-scope changes are waiting for you.
 
 Skip this step, and say so, when `metadata/md5-cache/` is absent.
+
+## Step 6b — Prove it builds (when asked, or for a risky bump)
+
+```
+${CLAUDE_PLUGIN_ROOT}/scripts/pretend-resolve.sh --overlay <overlay-checkout> =<category>/<package>-<new>
+${CLAUDE_PLUGIN_ROOT}/scripts/prove-build.sh <new-ebuild> --until=install
+```
+
+Both run without root against the checkout. `prove-build.sh` ends with
+`VERDICT: PASS — STOPPED AT <phase> — not merged`: report that line as is. A
+`--until=compile` PASS says nothing about `src_install`.
 
 ## Step 7 — Report
 

@@ -63,9 +63,12 @@ Build the full list before changing anything.
 **md5-cache** (only when `metadata/md5-cache/` exists)
 - Every bump leaves the previous entry behind; count orphans by comparing
   entries against live ebuilds.
-- Regenerate per package with the exact recipe in `bump.md` Step 6 (the
-  `location` rewrite is mandatory, and so is the `git status` check for entries
-  rewritten outside the target).
+- Regenerate per package with
+  `${CLAUDE_PLUGIN_ROOT}/scripts/egencache-checkout.sh --revert <overlay> <cat/pkg>...`
+  (see `bump.md` Step 6: checkout-aware repos.conf, explicit targets, and the
+  out-of-scope rewrites reported and reverted).
+- Never run `pkgcheck scan` in a checkout another session is using: it rewrites
+  md5-cache in the tree it scans.
 
 **Missing metadata.xml**
 - Minimal valid file: XML declaration, `<pkgmetadata>`, `<maintainer>` from

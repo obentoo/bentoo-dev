@@ -18,6 +18,7 @@
 set -euo pipefail
 
 [[ -t 0 ]] && exit 0
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 PAYLOAD="$(cat)"
 CMD=""
@@ -42,9 +43,9 @@ DIAG="generic ebuild manifest failure"
 if grep -qiE 'network is unreachable|connection refused|could not connect|name or service not known' <<<"$ERR"; then
     DIAG="network unreachable — verify connectivity, then re-run; check SRC_URI hostname"
 elif grep -qiE 'checksum failed|manifest mismatch|digest.*differ' <<<"$ERR"; then
-    DIAG="distfile checksum mismatch — upstream tarball likely changed (or a CDN served a stale copy); fetch it with GET and compare the hash before dropping the old DIST entry and re-running"
+    DIAG="distfile checksum mismatch — upstream tarball likely changed (or a CDN served a stale copy); prove it with ${SELF_DIR}/verify-distfile.sh <ebuild>, then drop the old DIST entry and re-run"
 elif grep -qiE '404|not found|http error 4' <<<"$ERR"; then
-    DIAG="SRC_URI returned 4xx — URL dead or geo-redirected to a mirror without the file; check upstream for the new location or add a fallback URI"
+    DIAG="SRC_URI returned 4xx — URL dead or geo-redirected to a mirror without the file; ${SELF_DIR}/verify-distfile.sh <ebuild> tests every URI with GET and suggests fallbacks"
 elif grep -qiE 'permission denied' <<<"$ERR"; then
     DIAG="permission denied — ensure overlay dir is writable and \$DISTDIR is accessible"
 fi

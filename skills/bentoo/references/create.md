@@ -100,6 +100,12 @@ network access before going on. The Stop hook blocks the turn while a written
 ebuild still has no DIST entry for its version, or a package directory you
 wrote has no `metadata.xml` / `Manifest`.
 
+## Step 6b — Prove it (when asked)
+
+`${CLAUDE_PLUGIN_ROOT}/scripts/verify-distfile.sh <ebuild>` (GET + hash for
+every distfile), then `${CLAUDE_PLUGIN_ROOT}/scripts/prove-build.sh <ebuild>
+--until=install` — no root, nothing merged; quote its `VERDICT:` line.
+
 ## Step 7 — Report
 
 Every file created (absolute paths) and the key decisions: build system,

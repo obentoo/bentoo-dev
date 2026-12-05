@@ -39,6 +39,10 @@ reformat what you are not changing.
   <category>/<package>`, explicit target, exit 0). A change that touches neither
   SRC_URI nor a variable it expands needs no Manifest run under thin-manifests.
 
+To prove a build fix: `${CLAUDE_PLUGIN_ROOT}/scripts/prove-build.sh <ebuild>
+--until=<phase that failed>` (use `--path DIR` when the fix needs a different
+tool on PATH — a PATH set on the command line never reaches the ebuild).
+
 ## Step 5 — Report
 
 Every file modified (absolute paths), a summarised diff with the reason, and
