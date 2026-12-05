@@ -7,12 +7,90 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-05
+
+Writes run inline, the hooks are rebuilt against 234 mined sessions, five
+helper scripts replace recipes sessions kept improvising, and a `compat`
+intent adds a Python target across many packages. Two rounds of work: the
+first (2026-10-04, below the 0.5.0 sections) removes the writer sub-agents
+and cuts hook cost; the second (2026-12) cuts the false positives that
+remained.
+
+### Added (0.5.0)
+
+- **Helper scripts, no root, each with `--help` and bats tests** (stubbed
+  Portage/network): `prove-build.sh` (phases up to `install` in a private
+  `PORTAGE_CONFIGROOT`, PATH through the private `bashrc`, ends with
+  `VERDICT: PASS — STOPPED AT <phase> — not merged`), `pretend-resolve.sh`
+  (`emerge -pv` with the overlay pointed at the checkout; `--target python3_NN`;
+  RESOLVES / NEEDS CHANGES / UNSATISFIABLE), `egencache-checkout.sh`
+  (md5-cache for the given packages only; complete repos.conf plus a private
+  `--config-root`, because the host profile may live in the synced copy;
+  out-of-scope rewrites reported and `--revert`ed), `refresh-crates.sh`
+  (Cargo.lock vs CRATES/GIT_CRATES, `--apply` runs `pycargoebuild -i` on the
+  extracted source with a custom wget User-Agent; Go vendor/deps tarball vs
+  go.mod/go.sum), `verify-distfile.sh` (GET every SRC_URI, never HEAD; size,
+  BLAKE2B, SHA512; 404 and geo-redirect report; Gentoo filename-hash mirror
+  fallback). Shared code: `scripts/lib/portage-root.sh`, `scripts/lib/fetchmap.py`.
+- **`compat` intent** (`skills/bentoo/references/compat.md`): enumerate
+  candidates, check dependencies first, read-only fan-out, edit bottom-up,
+  verify with the resolver.
+- **Pinned-partner lint**: `quick-lint.sh` / `qa-checker` warn when a
+  `~cat/pkg-${PV}` / `=cat/pkg-${PV}*` partner is missing at that version (one
+  of a coupled pair bumped alone); an `|| ( … )` group needs one alternative.
+- **`pkgcheck_watch` userConfig** (default `false`).
+- Ten agnostic gotchas (#12–#21): stale CRATES/vendor tarballs, eclass
+  `*_src_prepare`, pkgcheck writes md5-cache, egencache on a checkout, explicit
+  `pkgdev manifest` targets, unprivileged PATH and uid 1000 gpkgs, compile-depth
+  proofs, `${PV}`-pinned pairs, new Python targets, GET-not-HEAD.
+- Tests: `tests/{egencache-checkout,prove-build,pretend-resolve,refresh-crates,verify-distfile,render-template,evals}.bats`
+  plus one `hooks.bats` case per mined false-positive shape (112 tests total).
+  Evals: 12 new cases; four stale hook cases rewritten.
+
+### Fixed (0.5.0, from 234 mined sessions)
+
+- **Manifest reminder** fired 1,030 times, ~13 justified. Bash targets are
+  now what the command *wrote* (`sed -i`, redirects, cp/mv/install/`git mv`
+  destinations, `tee`, `pycargoebuild -i/-o`), not any `.ebuild` token: no more
+  reminders on `sed -n` (386) or on compound commands that only read an ebuild
+  (337). An Edit counts only when it touches SRC_URI, a variable SRC_URI
+  expands, a URL or a crate line (44). An empty `SRC_URI=""` owes no Manifest.
+  The suggestion is `cd <root> && pkgdev manifest <cat/pkg>` (explicit target).
+- **quick-lint**: SLOT/LICENSE assigned after `&&`/`||`/`{` count as set (the
+  eclass and `if`-branch cases were fixed in the first round); on the bentoo
+  tree the linter now reports 3 errors, all real.
+- **safety-rm-check**: globs are expanded and judged per file (`rm foo-0.*.ebuild`
+  beside foo-1.0 passes); a recursive `rm` of a clean git overlay checkout
+  passes; temp and build dirs pass.
+- **pkgcheck-watch** never scans a writable checkout in place (it rewrote
+  md5-cache in a checkout another session used): it scans an rsync mirror.
+- `manifest-failure-diagnose.sh` also handles `pkgdev manifest` and points at
+  `verify-distfile.sh`.
+
+### Changed (0.5.0)
+
+- **`plugin.json` ships no personal maintainer defaults**: `maintainer_email`
+  and `maintainer_name` are empty. With no email, `render-template.sh` writes
+  `<!-- maintainer-needed -->` and says so on stderr; `create` asks.
+- `PYTHON_COMPAT` examples and templates: `python3_{12..15}` (the most common
+  value in `::gentoo`, checked against `_PYTHON_ALL_IMPLS`).
+- Overlay-specific examples (cursor, kiro, "in this overlay") removed from the
+  references; `qa-checker` no longer names an overlay's script and scans
+  pkgcheck on a copy unless the checkout is the caller's.
+- `hooks.json`: Bash file hooks also fire on `cat`/`tee`/`perl`/`git mv`/`pycargoebuild`.
+- i18n: `rm.ask.orphan_dist` is gone (that prompt no longer exists);
+  `rm.ask.last_ebuild`, `rm.ask.glob`, `rm.ask.recursive` in all five catalogs.
+- Procedures `bump`/`create`/`edit`/`clean`/`qa` call the new scripts; the
+  hand-written egencache recipe is replaced by `egencache-checkout.sh`.
+
+### First round (2026-10-04, rebased onto 0.4.0)
+
 Hook-cost and context-budget pass, measured against the bentoo overlay
 (583 ebuilds) with `hyperfine`. A second round comes from one month of real
 use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
 *(usage)* traces to defects or friction recorded in those sessions.
 
-### Breaking
+#### Breaking
 
 - **Writes run inline; the four writer sub-agents are gone.** `ebuild-creator`,
   `ebuild-bumper`, `ebuild-editor` and `overlay-maintainer` are removed. Their
@@ -33,7 +111,7 @@ use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
   creates. SubagentStop runs the same gate for every agent type, over what that
   subagent wrote; read-only agents make it a no-op.
 
-### Fixed (usage)
+#### Fixed (usage)
 
 - **`safety-rm-check.sh` asked/denied on commands that removed no ebuild** —
   ~18 false blocks across the month: `rm -rf $PORTAGE_TMPDIR; ebuild x.ebuild
@@ -68,7 +146,7 @@ use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
   `::gentoo` (checked against `_PYTHON_ALL_IMPLS` on 2026-12-05); drop
   `python3_15` when a dependency does not support it yet.
 
-### Changed (usage)
+#### Changed (usage)
 
 - **`qa-checker`** moves from haiku/low/10 turns to sonnet/30 turns: it stopped
   at its limit in 93 % of runs, and two of its PASS verdicts skipped the
@@ -76,7 +154,7 @@ use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
 - **SessionEnd** removes the session's touched-ebuild sets, and any older than
   7 days.
 
-### Fixed
+#### Fixed
 
 - **Stop gate never caught a bump on a thin-manifests overlay.** It compared
   mtimes and then discarded the result under `thin-manifests = true`, so
@@ -93,7 +171,7 @@ use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
 - **GLEP citation:** Manifest hashes cite GLEP 74, not GLEP 84. GLEP 84
   (`package.mask` format) is now cited where it applies, in the `mask` intent.
 
-### Changed
+#### Changed
 
 - **`manifest-stale-check.sh` (Stop, every turn):** checks only the ebuilds the
   thread itself wrote, instead of grepping the whole tree. Inside bentoo it went from 251 ms to 11 ms per turn. Outside an overlay it
@@ -110,7 +188,7 @@ use (206 bentoo sessions, 2026-09-04 → 10-04): every change below marked
   process. Verified live: an `if` rule matches only its own tool name, and only
   the bare `*.ebuild` form matches files outside the cwd.
 
-### Added
+#### Added
 
 - `tests/hooks.bats`: 21 behavioural tests (Manifest + metadata gate,
   safety-rm, quick-lint, plugin layout, monitor), most replaying commands from

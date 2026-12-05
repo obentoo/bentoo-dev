@@ -6,7 +6,7 @@
 
 Плагин Claude Code для разработки и сопровождения **ebuild-файлов и оверлеев Gentoo**. Содержит специализированные скиллы, субагенты, хуки, мониторы и справочные материалы для всего жизненного цикла ebuild — создание, редактирование, обновление версии (bump), очистка, QA-проверка.
 
-> **Статус:** v0.4.0 — README и запросы разрешений переведены на испанский, бразильский португальский, русский и упрощённый китайский (см. `CHANGELOG.md`).
+> **Статус:** v0.5.0 — записи выполняются inline, хуки перестроены по 234 реальным сессиям (намного меньше ложных напоминаний, ошибок lint и запросов при rm), пять вспомогательных скриптов без root, намерение `compat` для новых целей Python (см. `CHANGELOG.md`).
 > **Целевая спецификация:** Claude Code v2.1.259+ (работает и в более поздних версиях).
 
 > **Не привязан к конкретному оверлею.** Хотя плагин сопровождается проектом Bentoo,
@@ -45,8 +45,9 @@
 Общая целевая версия — максимальная из таблицы, а не меньшая: плагин использует все
 перечисленные возможности. В частности, v2.1.259 исправила проблему *«условия хуков `if`
 вроде `Bash(cat *)` срабатывали на посторонних командах Bash»* — этот плагин пропускает
-шесть хуков через `if: Bash(cp *)` / `(mv *)` / `(sed *)`, поэтому в более ранних версиях
-они срабатывают на посторонних командах. Скрипты завершаются с кодом 0, если не находят
+шестнадцать хуков через `if: Bash(cp *)` / `(mv *)` / `(sed *)` / `(cat *)` / `(tee *)` /
+`(perl *)` / `(git mv *)` / `(pycargoebuild *)`, поэтому в более ранних версиях
+они срабатывают на посторонних командах. Скрипты завершаются с кодом 0, если команда не записала
 `.ebuild`, так что поведение корректно в любом случае; различаются лишь лишние запуски.
 
 ---
@@ -55,31 +56,38 @@
 
 - **Единая точка входа на естественном языке** — `/bentoo-dev:bentoo "<instruction>"`.
   Скилл получает запрос в свободной форме, определяет намерение
-  (`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap`), при неоднозначности переспрашивает пользователя,
-  загружает соответствующий справочник (`skills/bentoo/references/<intent>.md`)
-  и передаёт работу специализированному субагенту этой операции. Примеры:
-  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"` → `ebuild-creator`
-  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"` → `ebuild-bumper`
-  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"` → `ebuild-editor`
-  - `/bentoo-dev:bentoo "run QA on dev-libs/foo"` → `qa-checker`
-  - `/bentoo-dev:bentoo "clean the whole overlay"` → `overlay-maintainer`
-  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"` → `overlay-maintainer`
+  (`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap` / `compat`), при неоднозначности переспрашивает пользователя,
+  загружает соответствующую процедуру (`skills/bentoo/references/<intent>.md`)
+  и выполняет её **в основном потоке**. Примеры:
+  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"`
+  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"`
+  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"`
+  - `/bentoo-dev:bentoo "run QA on the whole overlay"` → субагент `qa-checker`
+  - `/bentoo-dev:bentoo "clean the whole overlay"`
+  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"`
+  - `/bentoo-dev:bentoo "add python3_15 to every dev-python package"` → `compat`
 
   Автозапуск по совпадению с описанием по-прежнему работает — фраза *«bump mesa to 26.0.5»*
   или *«package XYZ from .deb»* вызывает скилл автоматически, без ввода `/bentoo-dev:bentoo`.
-- **5 специализированных субагентов** в `agents/` — скилл `bentoo` вызывает их через инструмент `Agent`; каждый объявляет `effort`, `maxTurns`, `tools`, `disallowedTools`, `color` и заранее подгружает справочник типичных ошибок (gotchas) через frontmatter `skills:`.
+- **Записи — inline, субагенты — только для чтения.** Субагент-писатель сначала должен
+  заново узнать всё, что основной поток уже знает; по замерам это стоило больше
+  токенов и времени, чем запись inline, а `effort` выше значения сессии по умолчанию
+  ничего не давал. Единственный субагент плагина — `qa-checker`
+  (только чтение, заранее подгружает gotchas через `skills:`); кроме того, скилл раздаёт
+  независимые запросы только на чтение параллельным субагентам. Ни один компонент не задаёт `effort`.
 - **Детерминированные хуки** на 11 событий жизненного цикла — полная таблица в разделе [Хуки](#хуки). Ключевые из них:
   - `SessionStart` / `CwdChanged` (автоопределение оверлея, кэшируется в виде сводки ограниченного размера).
-  - `PreToolUse` Bash (защита от опасного rm, с решениями `deny`/`ask`).
-  - `PostToolUse` Write|Edit (lint, напоминание о Manifest).
-  - `PostToolUse` Bash `if: cp|mv|sed` (ловит правки `.ebuild` через Bash в обход Write|Edit; `FileChanged` намеренно не используется — он сопоставляет буквальные имена файлов, а не glob-шаблоны).
-  - `Stop` (проверка устаревшего Manifest с учётом `thin-manifests`).
+  - `PreToolUse` Bash (защита rm: `ask` только когда у пакета не осталось бы ни одного ebuild).
+  - `PostToolUse` Write|Edit (lint, напоминание о Manifest — Edit учитывается, только если он затрагивает `SRC_URI` или переменную, которую тот раскрывает).
+  - `PostToolUse` Bash `if: cp|mv|sed|cat|tee|perl|git mv|pycargoebuild` (ловит записи `.ebuild` через Bash в обход Write|Edit; учитывается только то, что команда действительно **записала** — `sed -n`, `grep`, источник `cp` являются чтением; `FileChanged` намеренно не используется — он сопоставляет буквальные имена файлов, а не glob-шаблоны).
+  - `Stop` / `SubagentStop` (проверка Manifest + `metadata.xml` для ebuild, записанных **этим потоком**, — никогда не для worktree или черновиков других сессий).
   - `PreCompact` (повторно внедряет сведения об оверлее, чтобы они пережили сжатие контекста) и
     `StopFailure` (записывает завершения из-за ошибок API в `${CLAUDE_PLUGIN_DATA}/stop-failures.log`).
-- **Фоновые мониторы** (v2.1.105) для ELOG Portage и находок `pkgcheck`, привязанные к соответствующим вызовам скиллов.
+- **Вспомогательные скрипты, которым не нужен root** — `prove-build.sh` (выполняет фазы до `install` в приватном корне конфигурации; `VERDICT: PASS — STOPPED AT <phase> — not merged`), `pretend-resolve.sh` (`emerge -pv` против checkout), `egencache-checkout.sh` (md5-cache только для указанных пакетов, побочные перезаписи откатываются), `refresh-crates.sh` (CRATES / tarball Go vendor против нового lockfile, `pycargoebuild` при `--apply`), `verify-distfile.sh` (GET + размер + хеши для каждого `SRC_URI`, никогда HEAD). См. [Вспомогательные скрипты](#вспомогательные-скрипты).
+- **Фоновые мониторы** (v2.1.105) для ELOG Portage и, по явному включению, находок `pkgcheck`, привязанные к соответствующим вызовам скиллов.
 - **Стиль вывода** `qa-report` для детерминированных, машиночитаемых QA-отчётов.
 - **Локализованные запросы разрешений** — запрос `ask` хука защиты rm следует вашей локали (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, как в gettext) на испанском, бразильском португальском, русском и упрощённом китайском, а в остальных случаях выводится на английском. Всё, что читает Claude, — скиллы, агенты, справочники, контекст хуков, причины `deny` и `block` — намеренно остаётся на английском: переведённый промпт ухудшает работу модели и не помогает ни одному пользователю. См. `scripts/lib/i18n.sh`.
-- **Англоязычные триггеры** собраны в `description` и `when_to_use` скилла `bentoo` для точного автозапуска во всех шести операциях. Начиная с 0.3.0 скилл больше не запускается автоматически по инструкции на другом языке; вызывайте его явно: `/bentoo-dev:bentoo "…"`.
+- **Англоязычные триггеры** собраны в `description` и `when_to_use` скилла `bentoo` для точного автозапуска во всех семи операциях. Начиная с 0.3.0 скилл больше не запускается автоматически по инструкции на другом языке; вызывайте его явно: `/bentoo-dev:bentoo "…"`.
 - **15 шаблонов ebuild** в `assets/templates/` (включая `source-pypi`, `virtual`, `acct-user`, `acct-group`) + `metadata.xml` + `news-item.txt` по GLEP 42; каноническая подстановка плейсхолдеров через `render-template.sh --env` с параметрами `@@EAPI@@` (по умолчанию 8; `EAPI=9` — по явному выбору) и `@@KEYWORDS@@`.
 - **Профили для оверлеев** в `assets/profiles/` — сейчас `bentoo` и `default`.
 - **Модульные справочники** в `references/` — `gotchas.md` подгружается заранее как скилл; остальные загружаются по требованию.
@@ -111,11 +119,16 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 | Ключ                      | Назначение                                           | По умолчанию             |
 |---------------------------|------------------------------------------------------|--------------------------|
-| `maintainer_email`        | `<email>` в `metadata.xml`                           | `lucascs@protonmail.com` |
-| `maintainer_name`         | `<name>` в `metadata.xml`                            | `lucascouts`             |
+| `maintainer_email`        | `<email>` в `metadata.xml`                           | _(пусто)_                |
+| `maintainer_name`         | `<name>` в `metadata.xml` (необязательно, GLEP 68)   | _(пусто)_                |
 | `maintainer_type`         | атрибут `type=` (`person` / `project` / `nobody`)    | `person`                 |
 | `default_keywords`        | KEYWORDS для новых ebuild                            | `~amd64`                 |
 | `preferred_overlay_path`  | Необязательный путь к оверлею по умолчанию (если пусто — определяется автоматически) | _(не задан)_ |
+| `pkgcheck_watch`          | Запускать фоновый монитор `pkgcheck-watch`           | `false`                  |
+
+Значения мейнтейнера поставляются **пустыми**. Если email не задан, процедура `create`
+спрашивает вас (или берёт его из профиля оверлея), а `render-template.sh` пишет
+`<!-- maintainer-needed -->` вместо того, чтобы выдумывать блок `<maintainer>`.
 
 Эти значения передаются скриптам и субагентам как переменные окружения `CLAUDE_PLUGIN_OPTION_*` (актуальный по спецификации префикс согласно справочнику `env-vars` Claude Code v2.1.x).
 
@@ -137,13 +150,11 @@ bentoo-dev/
 │   │       ├── bump.md
 │   │       ├── edit.md
 │   │       ├── qa.md
-│   │       └── clean.md
-│   └── gotchas/SKILL.md            # internal: preloaded by sub-agents
-├── agents/                         # 5 sub-agents (delegated via Agent tool)
-│   ├── ebuild-creator.md
-│   ├── ebuild-editor.md
-│   ├── ebuild-bumper.md
-│   ├── overlay-maintainer.md
+│   │       ├── clean.md
+│   │       ├── bootstrap.md
+│   │       └── compat.md           # new Python target across many packages
+│   └── gotchas/SKILL.md            # internal: preloaded by qa-checker
+├── agents/                         # read-only sub-agents only
 │   └── qa-checker.md
 ├── hooks/hooks.json                # SessionStart / CwdChanged / PreToolUse / PostToolUse / SubagentStop / Stop / PreCompact
 ├── monitors/monitors.json          # portage-elog + pkgcheck-watch (v2.1.105+)
@@ -153,6 +164,13 @@ bentoo-dev/
 │   ├── overlay-context.sh          # cache-first context for the skill
 │   ├── lib/hook-common.sh          # shared payload/target helpers
 │   ├── lib/i18n.sh                 # message catalogs for user-facing hook text
+│   ├── lib/portage-root.sh         # private PORTAGE_CONFIGROOT (no root)
+│   ├── lib/fetchmap.py             # SRC_URI fetch map via Portage
+│   ├── prove-build.sh              # phases up to install, nothing merged
+│   ├── pretend-resolve.sh          # emerge -pv against the checkout
+│   ├── egencache-checkout.sh       # md5-cache for given packages only
+│   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
+│   ├── verify-distfile.sh          # GET + hash every SRC_URI
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -162,7 +180,7 @@ bentoo-dev/
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
 │   └── plugin-data-dir.sh
-├── tests/i18n.bats                 # catalogs, locale selection, localized rm prompt
+├── tests/                          # bats: hooks, i18n, every helper script, evals
 ├── bin/                            # PATH-exposed wrappers
 │   ├── gentoo-overlay-detect
 │   ├── gentoo-overlay-cache
@@ -188,13 +206,13 @@ bentoo-dev/
 | SessionEnd         | _(нет)_                                       | `cleanup-cache.sh`                    | Удаляет кэш оверлея текущей сессии, чтобы следующая сессия определяла его заново.             |
 | CwdChanged         | _(нет)_                                       | `cache-overlay.sh`                    | Обновляет кэш, когда пользователь переходит между оверлеями.                                  |
 | UserPromptSubmit   | _(нет)_                                       | `session-title.sh`                    | Автоматически переименовывает сессию через `hookSpecificOutput.sessionTitle` при вызовах `/bentoo-dev:*`. |
-| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `deny` для rm единственного `.ebuild` в каталоге; `ask` для rm с риском осиротить записи DIST. |
+| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `ask`, прежде чем `rm`/`git rm` оставит пакет оверлея без единого ebuild (только операнды; glob раскрываются; временные каталоги и чистые git-checkout пропускаются). |
 | PreToolUse         | `Bash` + `if: Bash(git rm *)`                 | `safety-rm-check.sh`                  | Та же проверка для `git rm` (отдельная запись — pipe-OR для `if:` не документирован).         |
-| PostToolUse        | `Write\|Edit`                                 | `quick-lint.sh` + `manifest-reminder.sh` | Lint EAPI, заголовка copyright и года, `eapply_user` (в пределах `src_prepare`), KEYWORDS, SLOT, LICENSE; напоминание при изменении SRC_URI. |
-| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | Классифицирует сбои `ebuild ... manifest` (сеть/контрольная сумма/404/права) и предлагает следующие шаги. |
-| PostToolUse        | `Bash` + `if: cp\|mv\|sed`                     | `quick-lint.sh` + `manifest-reminder.sh` | Ловит правки `.ebuild` через Bash (`cp`/`mv`/`sed`) в обход `Write\|Edit`.                  |
-| SubagentStop       | `ebuild-creator`                              | `ebuild-creator-validate.sh`          | Блокирует остановку, если у нового пакета нет `metadata.xml` или `Manifest`.                  |
-| Stop               | _(любое)_                                     | `manifest-stale-check.sh`             | Блокирует завершение хода, если у изменённого ebuild устарел Manifest (пропускает оверлеи с `thin-manifests`). |
+| PostToolUse        | `Write` / `Edit` + `if: *(*.ebuild)`          | `quick-lint.sh` + `manifest-reminder.sh` | Lint EAPI, заголовка copyright и года, `eapply_user` (вызов eclass `*_src_prepare` принимается), KEYWORDS, SLOT/LICENSE (с учётом eclass), связанных пакетов; напоминание только при отсутствии записи DIST, с `cd <root> && pkgdev manifest <cat/pkg>`. |
+| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | Классифицирует сбои `ebuild … manifest` / `pkgdev manifest` (сеть/контрольная сумма/404/права) и предлагает следующие шаги. |
+| PostToolUse        | `Bash` + `if: cp\|mv\|sed\|cat\|tee\|perl\|git mv\|pycargoebuild` | `quick-lint.sh` + `manifest-reminder.sh` | Ловит записи `.ebuild` через Bash (`sed -i`, перенаправления, места назначения копирования/перемещения) в обход `Write\|Edit`. |
+| SubagentStop       | _(любое)_                                     | `manifest-stale-check.sh`             | Та же проверка, что и в Stop, для ebuild, записанных этим субагентом (ничего не делает для агентов только на чтение). |
+| Stop               | _(любое)_                                     | `manifest-stale-check.sh`             | Блокирует завершение хода, пока у ebuild, записанного этим потоком, нет записи DIST для его версии или у его пакета нет `metadata.xml`. |
 | StopFailure        | _(любое)_                                     | `stopfailure-log.sh`                  | Записывает завершения из-за ошибок API (rate limit, оплата, max tokens) в `stop-failures.log`. |
 | PreCompact         | _(любое)_                                     | `precompact-reinject-overlay.sh`      | Повторно внедряет закэшированные сведения об оверлее, чтобы они пережили сжатие беседы.       |
 
@@ -234,7 +252,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-overlay.sh" --summary  # same summary
 ### Пакетный lint без модели
 
 `scripts/quick-lint.sh` работает и как CLI. Агент `qa-checker` вызывает его один раз
-за прогон, так что семь механических проверок ничего не стоят:
+за прогон, так что восемь механических проверок ничего не стоят:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...]
@@ -244,15 +262,23 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 Серьёзность определяется по PMS: отсутствие `SLOT` или `LICENSE` — **ошибка** (в EAPI 8
 у SLOT нет неявного значения по умолчанию); устаревший год copyright — **предупреждение**.
 `LICENSE` намеренно не требуется для `virtual/*`, `acct-user/*` и `acct-group/*`,
-которые не устанавливают файлов. Скрипт всегда завершается с кодом 0 — результат передаётся в выводе.
+которые не устанавливают файлов. SLOT / LICENSE, заданные унаследованным eclass (с проходом
+по его собственным `inherit`, например `kernel-build` → `kernel-install`), внутри
+`if` или после `&&`, считаются заданными; вызов eclass `*_src_prepare` удовлетворяет
+правилу `eapply_user`. Зависимость, привязанная к `${PV}` (`~cat/pkg-${PV}`,
+`=cat/pkg-${PV}*`), у которой нет пакета-партнёра в этой версии, — это
+**предупреждение**: один пакет из связанной пары обновили в одиночку. Скрипт всегда
+завершается с кодом 0 — результат передаётся в выводе.
 
 ### `permissionDecision`: `ask` или `defer`
 
-Хук PreToolUse `safety-rm-check.sh` выдаёт `permissionDecision: "ask"` в случае
-осиротевших DIST (интерактивный запрос) и `"deny"` при удалении единственного
-`.ebuild` в каталоге пакета. `defer` предназначен для headless-режима
-(флаг `-p`, v2.1.89+) и **не подходит** для интерактивных запросов
-«подтвердите, пожалуйста».
+Хук PreToolUse `safety-rm-check.sh` выдаёт `permissionDecision: "ask"`, когда
+команда оставила бы пакет оверлея без единого ebuild (явный `rm`, раскрытый
+glob или рекурсивный `rm`, затрагивающий пакет), и ничего не выдаёт в остальных случаях.
+Он никогда не запрещает: намеренное удаление пакета допустимо. Удаление одной старой
+версии рядом с более новой, временные каталоги и каталоги сборки, а также чистый
+git-checkout оверлея проходят молча. `defer` предназначен для headless-режима (флаг `-p`,
+v2.1.89+) и **не подходит** для интерактивных запросов «подтвердите, пожалуйста».
 
 ### Усиление защиты `rm` (fail-open хук + правило разрешений)
 
@@ -265,7 +291,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 { "permissions": { "ask": ["Bash(rm *.ebuild)", "Bash(rm -r *)"] } }
 ```
 
-Хук по-прежнему переводит рекурсивный или glob-`rm` рядом с файлами `.ebuild` в
+Хук по-прежнему переводит glob, который он не может раскрыть (переменные, кавычки), в
 запрос `ask` в качестве последнего рубежа.
 
 ### Оговорка о контрольных точках
@@ -280,24 +306,35 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
    [документации по контрольным точкам](https://code.claude.com/docs/en/checkpointing), правки
    восстанавливаются только у форкнутого скилла, работающего на переднем плане; для любого другого
    субагента *«перемотка не восстанавливает правки. Откатывайте их с помощью git»*.
-   Все записи в этом плагине выполняются внутри одного из пяти субагентов.
 
-Поэтому `/rewind` — не страховка для работы с оверлеем. **Используйте git.** Именно поэтому
+Начиная с 0.5.0 записи выполняются inline, поэтому `Write`/`Edit` ebuild попадает
+в контрольную точку — но бо́льшая часть изменений оверлея по-прежнему идёт через Bash (`cp` при
+bump, `pkgdev manifest`, `pycargoebuild`, `egencache`), а это не отслеживается. Поэтому
+`/rewind` — не страховка для работы с оверлеем. **Используйте git.** Именно поэтому
 плагин поставляет детерминированные хуки проверки устаревшего Manifest и защиты rm вместо того,
-чтобы полагаться на контрольные точки, и поэтому `safety-rm-check.sh` запрещает, а не предупреждает.
+чтобы полагаться на контрольные точки.
 
-### Регулярный `pkgcheck`
+### Регулярный `pkgcheck` (по явному включению)
 
 Путь для pkgcheck один: **монитор `pkgcheck-watch`**, запускаемый при
-вызове скилла `bentoo`. Он сканирует закэшированный оверлей, уведомляет о новых
-находках уровня ERROR и дописывает каждый новый результат в
-`${CLAUDE_PLUGIN_DATA}/pkgcheck.log`.
+вызове скилла `bentoo`. По умолчанию он **выключен** — каждое сканирование стоит ~8–10 с
+CPU. Включите его параметром userConfig `pkgcheck_watch` (или
+`BENTOO_DEV_PKGCHECK_WATCH=1`). Команды мониторов не могут получать
+`${user_config.*}`, поэтому скрипт читает значение из окружения или из
+`pluginConfigs` в вашем `settings.json` Claude Code.
+
+Когда монитор включён, он пересканирует оверлей только при изменении его состояния в git, уведомляет о
+**новых** находках уровня ERROR и дописывает каждый результат в
+`${CLAUDE_PLUGIN_DATA}/pkgcheck.log`. Он **никогда не сканирует доступный для записи checkout
+на месте**: `pkgcheck scan` перезаписывает `metadata/md5-cache` в сканируемом дереве (однажды
+он испортил 40 файлов в checkout, из которого другая сессия делала коммит), поэтому
+доступный для записи оверлей зеркалируется в `${CLAUDE_PLUGIN_DATA}/pkgcheck-mirror`
+(rsync, без `.git`), и сканируется зеркало.
 
 Монитор — штатный механизм для этого.
 [Документация по запланированным задачам](https://code.claude.com/docs/en/scheduled-tasks) говорит
 прямо: монитор *«полностью избавляет от опроса и часто экономнее по токенам
-и отзывчивее, чем повторный запуск промпта по интервалу»*. Второй скрипт, запускаемый по cron,
-раньше дублировал то же сканирование; его удалили, а не оставили расходиться с основным.
+и отзывчивее, чем повторный запуск промпта по интервалу»*.
 
 Интервал настраивается через `BENTOO_DEV_PKGCHECK_INTERVAL` (в секундах, по умолчанию 300).
 
@@ -308,10 +345,29 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 
 ---
 
+## Вспомогательные скрипты
+
+Пять скриптов в `scripts/` выполняют проверки, которые сессии раньше раз за разом
+импровизировали вручную. Все они на bash, **не требуют root**, выводят `--help` и покрыты
+тестами bats. Их вызывают процедуры; можете вызывать и вы.
+
+| Скрипт | Что доказывает | Чем завершается |
+|---|---|---|
+| `prove-build.sh <ebuild> [--until=unpack\|prepare\|configure\|compile\|install] [--path DIR] [--use FLAGS]` | Фазы выполняются без привилегий против checkout. Приватный `PORTAGE_CONFIGROOT` (символьная ссылка на `/etc/portage`, настоящие `make.conf`/`repos.conf`/`bashrc`), `FEATURES=-userpriv -usersandbox … unprivileged`, приватный `PORTAGE_TMPDIR`; дополнительный PATH через приватный `bashrc` | `VERDICT: PASS — STOPPED AT <phase> — not merged` / `VERDICT: FAIL in <phase>` |
+| `pretend-resolve.sh [--overlay DIR] [--target python3_NN] <atom>…` | `emerge -pv` разрешает зависимости, когда оверлей указывает на checkout; `--target` запрашивает цель Python для каждого атома и помечает атомы, в `PYTHON_COMPAT` которых её нет | `RESOLVES` (0) / `NEEDS CHANGES` (2) / `UNSATISFIABLE` (1) |
+| `egencache-checkout.sh [--revert] <overlay> <cat/pkg>…` | md5-cache пересоздан ровно для этих пакетов в checkout; побочные перезаписи перечисляются и, с `--revert`, восстанавливаются | код 0 или 3, если остались изменения вне области |
+| `refresh-crates.sh [--apply] <ebuild>` | `CRATES`/`GIT_CRATES` соответствуют новому `Cargo.lock` (`--apply`: `pycargoebuild -i` на распакованных исходниках); tarball Go vendor/deps соответствует `go.mod`/`go.sum` | `UP TO DATE` (0) / `STALE` (3) |
+| `verify-distfile.sh <ebuild\|Manifest> [file]` | Каждый `SRC_URI` отдаёт байты из Manifest: GET (никогда HEAD), размер, BLAKE2B, SHA512; 404 и геоперенаправления называются явно, предлагаются запасные URI | `VERDICT: PASS` (0) / `FAIL` (1) |
+
+Они пишут только в приватные временные каталоги (а два скачивающих — ещё и в
+distdir), никогда ничего не устанавливают (merge) и никогда не трогают `/etc/portage`.
+
+---
+
 ## Критические подводные камни (справочник)
 
-11 обязательных к знанию правил собраны в `references/gotchas.md` и доступны
-субагентам через скилл `bentoo-dev:gotchas` (подгружается заранее через frontmatter
+21 обязательное к знанию правило собрано в `references/gotchas.md` и доступно
+субагенту `qa-checker` через скилл `bentoo-dev:gotchas` (подгружается заранее через frontmatter
 `skills:`, с `user-invocable: false`):
 
 1. `eapply_user` обязателен в переопределённом `src_prepare`
@@ -325,21 +381,30 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 9. `default` в `src_prepare` применяет `PATCHES` + `eapply_user`
 10. `MY_P` / `MY_PN` при расхождении с именованием upstream
 11. `<stabilize-allarches/>` ищется через grep, а не разбирается парсером — никогда не пишите этот токен буквально в `metadata.xml`, даже в комментарии
+12. Bump пересоздаёт `CRATES` / tarball Go vendor по новому lockfile
+13. `<eclass>_src_prepare` уже вызывает `eapply_user` — замена его на `default` и есть ошибка
+14. `pkgcheck scan` пишет md5-cache в доступный для записи checkout
+15. `egencache` нужен `--repositories-configuration`, указывающий на checkout
+16. `pkgdev manifest` всегда получает явную цель
+17. Непривилегированные сборки игнорируют PATH вызывающего (используйте `$PORTAGE_CONFIGROOT/etc/portage/bashrc`); gpkg, собранный не от root, записывает uid 1000
+18. Проверка до глубины compile никогда не доходит до `src_install`
+19. Пакеты, привязанные друг к другу через `${PV}`, обновляются вместе
+20. Новая цель Python требует её поддержки всеми зависимостями
+21. Distfile доказывается через GET + хеш, никогда через HEAD
 
-### Учёт в оверлее, который соблюдают агенты
+### Учёт в оверлее, который соблюдают процедуры
 
 Два правила, которые не относятся к синтаксису ebuild, но незаметно портят оверлей; они встроены в
-`ebuild-bumper` и `overlay-maintainer`:
+процедуры `bump` и `clean`:
 
 - **`pkgdev manifest` всегда получает явную цель.** Без цели он
   перезаписывает Manifest всего оверлея.
 - **`metadata/md5-cache` пересоздаётся для пакета после bump**, если
   оверлей его хранит, — иначе запись предыдущей версии остаётся осиротевшей, и
-  мусор растёт с каждым bump:
-  `egencache --repositories-configuration "$(portageq repos_config /)" --update --repo <repo> <cat>/<pkg>`.
-  `--repositories-configuration` обязателен в checkout, путь которого не
-  зарегистрирован в Portage; `PORTAGE_CONFIGROOT` / `PORTAGE_REPOSITORIES`
-  `egencache` игнорирует.
+  мусор растёт с каждым bump. `egencache-checkout.sh --revert <overlay>
+  <cat/pkg>` передаёт egencache конфигурацию репозиториев, в которой `location` — это checkout
+  (`portageq repos_config /` сам по себе называет зарегистрированный путь), и приватный
+  `--config-root`, а затем откатывает то, что он перезаписал вне пакета.
 
 ---
 
@@ -380,8 +445,9 @@ marketplace.
 1. Добавляйте новые профили оверлеев в `assets/profiles/<name>.md`.
 2. Добавляйте новые шаблоны в `assets/templates/`.
 3. Обновляйте `evals/evals.json` и `evals/trigger-queries.json` при добавлении нового скилла или изменении триггеров.
-4. Повышайте `version` в `.claude-plugin/plugin.json` и обновляйте `CHANGELOG.md`.
-5. Новое сообщение, которое читает **человек** (запрос разрешения, а не контекст хука), получает ID в **каждом** каталоге в `scripts/lib/i18n.sh`; иначе `bats tests/i18n.bats` завершится с ошибкой. Изменяя `README.md`, обновите переводы (`README.<lang>.md`) или укажите в PR, что они отстают.
+4. Повышайте `version` в `.claude-plugin/plugin.json` (и в `.claude-plugin/marketplace.json`) и обновляйте `CHANGELOG.md`.
+5. Запускайте локальные проверки: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh bin/*`, `claude plugin validate .`.
+6. Новое сообщение, которое читает **человек** (запрос разрешения, а не контекст хука), получает ID в **каждом** каталоге в `scripts/lib/i18n.sh`; иначе `bats tests/i18n.bats` завершится с ошибкой. Изменяя `README.md`, обновите переводы (`README.<lang>.md`) или укажите в PR, что они отстают.
 
 ---
 

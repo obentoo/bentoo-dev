@@ -6,7 +6,7 @@
 
 Un plugin de Claude Code para desarrollar y mantener **ebuilds y overlays de Gentoo**. Ofrece skills especializadas, subagentes, hooks, monitores y material de referencia para todo el ciclo de vida de un ebuild: crear, editar, actualizar de versión, limpiar y validar con QA.
 
-> **Estado:** v0.4.0 — README y prompts de permiso traducidos al español, portugués de Brasil, ruso y chino simplificado (consulte `CHANGELOG.md`).
+> **Estado:** v0.5.0 — las escrituras se hacen inline, hooks reconstruidos a partir de 234 sesiones reales (muchos menos recordatorios falsos, errores de lint y prompts de rm), cinco scripts auxiliares que no necesitan root y una intención `compat` para nuevos targets de Python (consulte `CHANGELOG.md`).
 > **Versión objetivo de la especificación:** Claude Code v2.1.259+ (funciona en versiones posteriores).
 
 > **Independiente del overlay.** Aunque lo mantiene el proyecto Bentoo, este plugin
@@ -44,10 +44,11 @@ aparece sin versión en lugar de con una supuesta.
 
 La versión objetivo global es la entrada más alta, no una inferior: el plugin usa todas
 las funcionalidades de la lista. En concreto, v2.1.259 corrigió *"hook `if` conditions like
-`Bash(cat *)` firing on unrelated Bash commands"* (condiciones `if` de hooks que se disparaban con comandos Bash no relacionados): este plugin encamina seis hooks
-mediante `if: Bash(cp *)` / `(mv *)` / `(sed *)`, así que en versiones anteriores esos hooks
-se disparan con comandos no relacionados. Los scripts salen con 0 cuando no encuentran ningún `.ebuild`,
-por lo que el comportamiento es correcto en ambos casos; solo cambian los procesos lanzados en vano.
+`Bash(cat *)` firing on unrelated Bash commands"* (condiciones `if` de hooks que se disparaban con comandos Bash no relacionados): este plugin encamina dieciséis hooks
+mediante `if: Bash(cp *)` / `(mv *)` / `(sed *)` / `(cat *)` / `(tee *)` /
+`(perl *)` / `(git mv *)` / `(pycargoebuild *)`, así que en versiones anteriores esos hooks
+se disparan con comandos no relacionados. Los scripts salen con 0 cuando el comando no escribió ningún
+`.ebuild`, por lo que el comportamiento es correcto en ambos casos; solo cambian los procesos lanzados en vano.
 
 ---
 
@@ -55,31 +56,38 @@ por lo que el comportamiento es correcto en ambos casos; solo cambian los proces
 
 - **Un único punto de entrada en lenguaje natural** — `/bentoo-dev:bentoo "<instruction>"`.
   La skill recibe una petición libre, clasifica la intención
-  (`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap`), pregunta al usuario si hay ambigüedad,
-  carga la referencia correspondiente (`skills/bentoo/references/<intent>.md`)
-  y delega en el subagente especializado en esa operación. Ejemplos:
-  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"` → `ebuild-creator`
-  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"` → `ebuild-bumper`
-  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"` → `ebuild-editor`
-  - `/bentoo-dev:bentoo "run QA on dev-libs/foo"` → `qa-checker`
-  - `/bentoo-dev:bentoo "clean the whole overlay"` → `overlay-maintainer`
-  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"` → `overlay-maintainer`
+  (`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap` / `compat`), pregunta al usuario si hay ambigüedad,
+  carga el procedimiento correspondiente (`skills/bentoo/references/<intent>.md`) y
+  lo ejecuta **en el hilo principal**. Ejemplos:
+  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"`
+  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"`
+  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"`
+  - `/bentoo-dev:bentoo "run QA on the whole overlay"` → subagente `qa-checker`
+  - `/bentoo-dev:bentoo "clean the whole overlay"`
+  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"`
+  - `/bentoo-dev:bentoo "add python3_15 to every dev-python package"` → `compat`
 
   La activación automática por coincidencia con la descripción sigue funcionando: *"bump mesa to 26.0.5"*
   o *"package XYZ from .deb"* invoca la skill automáticamente sin escribir `/bentoo-dev:bentoo`.
-- **5 subagentes especializados** en `agents/`, invocados con la herramienta `Agent` desde la skill `bentoo`; cada uno declara `effort`, `maxTurns`, `tools`, `disallowedTools` y `color`, y precarga la referencia de gotchas mediante el frontmatter `skills:`.
+- **Escrituras inline, subagentes solo para lectura.** Un subagente escritor primero tiene que
+  volver a aprender todo lo que el hilo principal ya sabe; medido, eso costaba más
+  tokens y más tiempo que hacer la escritura inline, y un `effort` por encima del
+  valor por defecto de la sesión no aportaba nada. El único subagente del plugin es `qa-checker`
+  (solo lectura, precarga los gotchas mediante `skills:`); la skill también reparte
+  consultas independientes de solo lectura entre subagentes en paralelo. Ningún componente define `effort`.
 - **Hooks deterministas** que cubren 11 eventos del ciclo de vida; consulte la tabla completa en [Hooks](#hooks). Los esenciales:
   - `SessionStart` / `CwdChanged` (detección automática del overlay, guardada en caché como un resumen acotado).
-  - `PreToolUse` Bash (seguridad de rm, con decisiones `deny`/`ask`).
-  - `PostToolUse` Write|Edit (lint, recordatorio del Manifest).
-  - `PostToolUse` Bash `if: cp|mv|sed` (detecta ediciones de `.ebuild` hechas con Bash que esquivan Write|Edit; `FileChanged` no se usa a propósito: coincide con nombres de archivo literales, no con globs).
-  - `Stop` (barrera contra Manifest desactualizado, compatible con `thin-manifests`).
+  - `PreToolUse` Bash (seguridad de rm: `ask` solo cuando un paquete se quedaría sin ningún ebuild).
+  - `PostToolUse` Write|Edit (lint, recordatorio del Manifest; un Edit solo cuenta cuando toca `SRC_URI` o una variable que este expande).
+  - `PostToolUse` Bash `if: cp|mv|sed|cat|tee|perl|git mv|pycargoebuild` (detecta escrituras de `.ebuild` hechas con Bash que esquivan Write|Edit; solo cuenta lo que el comando realmente **escribió**: `sed -n`, `grep` o el origen de un `cp` son lecturas; `FileChanged` no se usa a propósito: coincide con nombres de archivo literales, no con globs).
+  - `Stop` / `SubagentStop` (barrera de Manifest + `metadata.xml` sobre los ebuilds que **este hilo** escribió; nunca sobre worktrees ni borradores de otras sesiones).
   - `PreCompact` (vuelve a inyectar la identidad del overlay para que sobreviva a la compactación) y
     `StopFailure` (registra las terminaciones por error de la API en `${CLAUDE_PLUGIN_DATA}/stop-failures.log`).
-- **Monitores en segundo plano** (v2.1.105) para ELOG de portage y hallazgos de `pkgcheck`, limitados a las invocaciones de skill pertinentes.
+- **Scripts auxiliares que no necesitan root** — `prove-build.sh` (ejecuta las fases hasta `install` en una raíz de configuración privada; `VERDICT: PASS — STOPPED AT <phase> — not merged`), `pretend-resolve.sh` (`emerge -pv` contra el checkout), `egencache-checkout.sh` (md5-cache solo de los paquetes indicados, con las reescrituras colaterales revertidas), `refresh-crates.sh` (CRATES / tarball vendor de Go frente al nuevo lockfile, `pycargoebuild` con `--apply`), `verify-distfile.sh` (GET + tamaño + hashes de cada `SRC_URI`, nunca HEAD). Consulte [Scripts auxiliares](#scripts-auxiliares).
+- **Monitores en segundo plano** (v2.1.105) para ELOG de portage y, de forma opcional, hallazgos de `pkgcheck`, limitados a las invocaciones de skill pertinentes.
 - **Estilo de salida** `qa-report` para informes de QA deterministas y analizables.
 - **Prompts de permiso localizados** — el prompt `ask` del hook de seguridad de rm sigue su locale (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, como en gettext) en español, portugués de Brasil, ruso y chino simplificado, con inglés como alternativa. Todo lo que lee Claude —skills, agentes, referencias, contexto de hooks, motivos de `deny` y `block`— se mantiene en inglés a propósito: un prompt traducido empeora el modelo y no ayuda a ningún usuario. Consulte `scripts/lib/i18n.sh`.
-- **Disparadores en inglés** consolidados en la `description` y el `when_to_use` de la skill `bentoo` para una activación automática fiable en las seis operaciones. Desde la 0.3.0, la skill ya no se activa automáticamente con una instrucción escrita en otro idioma; invócala explícitamente con `/bentoo-dev:bentoo "…"`.
+- **Disparadores en inglés** consolidados en la `description` y el `when_to_use` de la skill `bentoo` para una activación automática fiable en las siete operaciones. Desde la 0.3.0, la skill ya no se activa automáticamente con una instrucción escrita en otro idioma; invócala explícitamente con `/bentoo-dev:bentoo "…"`.
 - **15 plantillas de ebuild** en `assets/templates/` (incl. `source-pypi`, `virtual`, `acct-user`, `acct-group`) + `metadata.xml` + un `news-item.txt` GLEP 42; sustitución canónica de marcadores con `render-template.sh --env`, con `@@EAPI@@` parametrizado (8 por defecto; `EAPI=9` opcional) y `@@KEYWORDS@@`.
 - **Perfiles por overlay** en `assets/profiles/`: actualmente `bentoo` y `default`.
 - **Referencias modulares** en `references/`: `gotchas.md` precargado como skill; las demás se cargan bajo demanda.
@@ -111,11 +119,16 @@ Defina su identidad de Gentoo una vez mediante `userConfig` (Claude Code lo pide
 
 | Clave                     | Finalidad                                            | Valor por defecto        |
 |---------------------------|------------------------------------------------------|--------------------------|
-| `maintainer_email`        | `<email>` en `metadata.xml`                          | `lucascs@protonmail.com` |
-| `maintainer_name`         | `<name>` en `metadata.xml`                           | `lucascouts`             |
+| `maintainer_email`        | `<email>` en `metadata.xml`                          | _(vacío)_                |
+| `maintainer_name`         | `<name>` en `metadata.xml` (opcional, GLEP 68)       | _(vacío)_                |
 | `maintainer_type`         | Atributo `type=` (`person` / `project` / `nobody`)   | `person`                 |
 | `default_keywords`        | KEYWORDS para ebuilds nuevos                         | `~amd64`                 |
 | `preferred_overlay_path`  | Ruta de overlay por defecto opcional (se detecta automáticamente si está vacía) | _(sin definir)_ |
+| `pkgcheck_watch`          | Ejecuta el monitor en segundo plano `pkgcheck-watch` | `false`                  |
+
+Los valores del mantenedor vienen **vacíos**. Sin email, el procedimiento `create`
+se lo pregunta (o usa el perfil del overlay), y `render-template.sh` escribe
+`<!-- maintainer-needed -->` en lugar de inventar un bloque `<maintainer>`.
 
 Estos valores se exponen a los scripts y subagentes como variables de entorno `CLAUDE_PLUGIN_OPTION_*` (el prefijo vigente en la especificación según la referencia `env-vars` de Claude Code v2.1.x).
 
@@ -137,13 +150,11 @@ bentoo-dev/
 │   │       ├── bump.md
 │   │       ├── edit.md
 │   │       ├── qa.md
-│   │       └── clean.md
-│   └── gotchas/SKILL.md            # internal: preloaded by sub-agents
-├── agents/                         # 5 sub-agents (delegated via Agent tool)
-│   ├── ebuild-creator.md
-│   ├── ebuild-editor.md
-│   ├── ebuild-bumper.md
-│   ├── overlay-maintainer.md
+│   │       ├── clean.md
+│   │       ├── bootstrap.md
+│   │       └── compat.md           # new Python target across many packages
+│   └── gotchas/SKILL.md            # internal: preloaded by qa-checker
+├── agents/                         # read-only sub-agents only
 │   └── qa-checker.md
 ├── hooks/hooks.json                # SessionStart / CwdChanged / PreToolUse / PostToolUse / SubagentStop / Stop / PreCompact
 ├── monitors/monitors.json          # portage-elog + pkgcheck-watch (v2.1.105+)
@@ -153,6 +164,13 @@ bentoo-dev/
 │   ├── overlay-context.sh          # cache-first context for the skill
 │   ├── lib/hook-common.sh          # shared payload/target helpers
 │   ├── lib/i18n.sh                 # message catalogs for user-facing hook text
+│   ├── lib/portage-root.sh         # private PORTAGE_CONFIGROOT (no root)
+│   ├── lib/fetchmap.py             # SRC_URI fetch map via Portage
+│   ├── prove-build.sh              # phases up to install, nothing merged
+│   ├── pretend-resolve.sh          # emerge -pv against the checkout
+│   ├── egencache-checkout.sh       # md5-cache for given packages only
+│   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
+│   ├── verify-distfile.sh          # GET + hash every SRC_URI
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -162,7 +180,7 @@ bentoo-dev/
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
 │   └── plugin-data-dir.sh
-├── tests/i18n.bats                 # catalogs, locale selection, localized rm prompt
+├── tests/                          # bats: hooks, i18n, every helper script, evals
 ├── bin/                            # PATH-exposed wrappers
 │   ├── gentoo-overlay-detect
 │   ├── gentoo-overlay-cache
@@ -188,13 +206,13 @@ bentoo-dev/
 | SessionEnd         | _(ninguno)_                                   | `cleanup-cache.sh`                    | Descarta la caché del overlay de la sesión para que la siguiente sesión lo detecte desde cero. |
 | CwdChanged         | _(ninguno)_                                   | `cache-overlay.sh`                    | Actualiza la caché cuando el usuario cambia de overlay.                                       |
 | UserPromptSubmit   | _(ninguno)_                                   | `session-title.sh`                    | Renombra la sesión automáticamente con `hookSpecificOutput.sessionTitle` en las invocaciones `/bentoo-dev:*`. |
-| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `deny` para rm del único `.ebuild` de un directorio; `ask` para rm con riesgo de DIST huérfanas. |
+| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | `ask` antes de que `rm`/`git rm` deje un paquete del overlay sin ningún ebuild (solo operandos; globs expandidos; los directorios temporales y los checkouts git limpios pasan). |
 | PreToolUse         | `Bash` + `if: Bash(git rm *)`                 | `safety-rm-check.sh`                  | La misma barrera para `git rm` (entrada separada: el OR con barra vertical no está documentado para `if:`). |
-| PostToolUse        | `Write\|Edit`                                 | `quick-lint.sh` + `manifest-reminder.sh` | Lint de EAPI, cabecera de copyright + año, `eapply_user` (limitado a `src_prepare`), KEYWORDS, SLOT, LICENSE; recordatorio ante cambios en SRC_URI. |
-| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | Clasifica los fallos de `ebuild ... manifest` (red/checksum/404/permisos) y sugiere los siguientes pasos. |
-| PostToolUse        | `Bash` + `if: cp\|mv\|sed`                     | `quick-lint.sh` + `manifest-reminder.sh` | Detecta ediciones de `.ebuild` hechas con Bash (`cp`/`mv`/`sed`) que esquivan `Write\|Edit`. |
-| SubagentStop       | `ebuild-creator`                              | `ebuild-creator-validate.sh`          | Bloquea la parada si a algún paquete recién creado le falta `metadata.xml` o `Manifest`.      |
-| Stop               | _(cualquiera)_                                | `manifest-stale-check.sh`             | Bloquea el fin del turno si un ebuild modificado tiene el Manifest desactualizado (omite los overlays `thin-manifests`). |
+| PostToolUse        | `Write` / `Edit` + `if: *(*.ebuild)`          | `quick-lint.sh` + `manifest-reminder.sh` | Lint de EAPI, cabecera de copyright + año, `eapply_user` (se acepta un `*_src_prepare` de eclass), KEYWORDS, SLOT/LICENSE (teniendo en cuenta los eclasses), socios fijados; recuerda solo cuando falta una entrada DIST, con `cd <root> && pkgdev manifest <cat/pkg>`. |
+| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | Clasifica los fallos de `ebuild … manifest` / `pkgdev manifest` (red/checksum/404/permisos) y sugiere los siguientes pasos. |
+| PostToolUse        | `Bash` + `if: cp\|mv\|sed\|cat\|tee\|perl\|git mv\|pycargoebuild` | `quick-lint.sh` + `manifest-reminder.sh` | Detecta escrituras de `.ebuild` hechas con Bash (`sed -i`, redirecciones, destinos de copia/movimiento) que esquivan `Write\|Edit`. |
+| SubagentStop       | _(cualquiera)_                                | `manifest-stale-check.sh`             | La misma barrera que Stop, sobre los ebuilds que escribió ese subagente (no hace nada con agentes de solo lectura). |
+| Stop               | _(cualquiera)_                                | `manifest-stale-check.sh`             | Bloquea el fin del turno mientras un ebuild que escribió este hilo no tenga entrada DIST para su versión, o a su paquete le falte `metadata.xml`. |
 | StopFailure        | _(cualquiera)_                                | `stopfailure-log.sh`                  | Registra las terminaciones por error de la API (límite de tasa, facturación, máximo de tokens) en `stop-failures.log`. |
 | PreCompact         | _(cualquiera)_                                | `precompact-reinject-overlay.sh`      | Vuelve a inyectar la identidad del overlay en caché para que sobreviva a la compactación de la conversación. |
 
@@ -234,7 +252,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-overlay.sh" --summary  # same summary
 ### Lint por lotes sin el modelo
 
 `scripts/quick-lint.sh` funciona también como CLI. El agente `qa-checker` lo llama una vez
-por ejecución, así que las siete comprobaciones mecánicas no cuestan nada:
+por ejecución, así que las ocho comprobaciones mecánicas no cuestan nada:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...]
@@ -244,13 +262,22 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 La severidad sigue la PMS: la falta de `SLOT` o `LICENSE` es un **error** (SLOT no tiene
 valor por defecto implícito en EAPI 8); un año de copyright desactualizado es una **advertencia**. `LICENSE`
 no se exige deliberadamente para `virtual/*`, `acct-user/*` y `acct-group/*`,
-que no instalan archivos. Siempre sale con 0: los hallazgos son la salida.
+que no instalan archivos. SLOT / LICENSE definidos por un eclass heredado (seguido
+a través de sus propios `inherit`, p. ej. `kernel-build` → `kernel-install`), dentro de un
+`if` o tras `&&` cuentan como definidos; una llamada a un `*_src_prepare` de eclass cumple la
+regla de `eapply_user`. Una dependencia fijada a `${PV}` (`~cat/pkg-${PV}`,
+`=cat/pkg-${PV}*`) cuyo socio no existe en esa versión es una
+**advertencia**: uno de un par acoplado se actualizó solo. Siempre sale con 0: los
+hallazgos son la salida.
 
 ### `permissionDecision`: `ask` frente a `defer`
 
-El `safety-rm-check.sh` de PreToolUse emite `permissionDecision: "ask"` en el
-caso de DIST huérfanas (prompt interactivo) y `"deny"` al eliminar el único
-`.ebuild` de un directorio de paquete. `defer` está reservado para el modo headless
+El `safety-rm-check.sh` de PreToolUse emite `permissionDecision: "ask"` cuando un
+comando dejaría un paquete del overlay sin ningún ebuild (un `rm` explícito, un
+glob expandido o un `rm` recursivo que alcanza un paquete), y nada en otro caso.
+Nunca deniega: eliminar un paquete a propósito es legítimo. Borrar una versión antigua
+junto a otra más nueva, los directorios temporales y de compilación, y un checkout git
+limpio del overlay pasan en silencio. `defer` está reservado para el modo headless
 (opción `-p`, v2.1.89+) y **no** es el valor adecuado para prompts interactivos
 de "confirme, por favor".
 
@@ -265,7 +292,7 @@ estricto, combínelo con una regla de permiso `deny`/`ask` en su configuración,
 { "permissions": { "ask": ["Bash(rm *.ebuild)", "Bash(rm -r *)"] } }
 ```
 
-El hook sigue elevando a un prompt `ask` los `rm` recursivos o con globs cerca de archivos `.ebuild`,
+El hook sigue convirtiendo en un prompt `ask` un glob que no puede expandir (variables, comillas),
 como respaldo.
 
 ### Advertencia sobre los checkpoints
@@ -280,24 +307,35 @@ se puede recuperar con `/rewind`**:
    [documentación de checkpointing](https://code.claude.com/docs/en/checkpointing), solo una
    skill bifurcada que se ejecuta en primer plano recupera sus ediciones; para cualquier otro
    subagente, *"rewinding doesn't restore the edits. Use git to revert them."* (rebobinar no restaura las ediciones; use git para revertirlas).
-   Toda escritura de este plugin ocurre dentro de uno de los cinco subagentes.
 
-Así que `/rewind` no es una red de seguridad para el trabajo en overlays. **Use git.** Por eso el
+Desde la 0.5.0 las escrituras se hacen inline, así que un `Write`/`Edit` de un ebuild
+queda en el checkpoint; pero la mayor parte de un cambio en el overlay sigue pasando por Bash (`cp` en
+un bump, `pkgdev manifest`, `pycargoebuild`, `egencache`), que no queda. Así que
+`/rewind` no es una red de seguridad para el trabajo en overlays. **Use git.** Por eso el
 plugin incluye hooks deterministas de Manifest desactualizado y de seguridad de rm en lugar de
-depender de los checkpoints, y por eso `safety-rm-check.sh` deniega en lugar de advertir.
+depender de los checkpoints.
 
-### `pkgcheck` recurrente
+### `pkgcheck` recurrente (opcional)
 
 Hay una sola vía para pkgcheck: el **monitor `pkgcheck-watch`**, que se inicia al
-invocar la skill `bentoo`. Analiza el overlay en caché, notifica los nuevos hallazgos
-de nivel ERROR y añade cada resultado nuevo a
-`${CLAUDE_PLUGIN_DATA}/pkgcheck.log`.
+invocar la skill `bentoo`. Está **desactivado por defecto**: cada análisis cuesta ~8–10 s de
+CPU. Actívelo con la opción de userConfig `pkgcheck_watch` (o
+`BENTOO_DEV_PKGCHECK_WATCH=1`). Los comandos de los monitores no pueden recibir
+`${user_config.*}`, así que el script lee el valor del entorno o de
+`pluginConfigs` en el `settings.json` de Claude Code.
+
+Cuando está activado, solo vuelve a analizar cuando cambió el estado git del overlay, notifica
+los hallazgos **nuevos** de nivel ERROR y añade cada resultado a
+`${CLAUDE_PLUGIN_DATA}/pkgcheck.log`. **Nunca analiza un checkout escribible
+in situ**: `pkgcheck scan` reescribe `metadata/md5-cache` en el árbol que analiza (una vez
+ensució 40 archivos en un checkout desde el que otra sesión estaba haciendo commit), así que un
+overlay escribible se replica en `${CLAUDE_PLUGIN_DATA}/pkgcheck-mirror`
+(rsync, sin `.git`) y se analiza la réplica.
 
 Un monitor es el mecanismo nativo para esto. La
 [documentación de tareas programadas](https://code.claude.com/docs/en/scheduled-tasks) lo dice
 claramente: un monitor *"avoids polling altogether and is often more token-efficient
-and responsive than re-running a prompt on an interval."* (evita el sondeo por completo y suele ser más eficiente en tokens y más ágil que volver a ejecutar un prompt a intervalos). Un segundo script, basado en cron,
-duplicaba el mismo análisis; se eliminó en lugar de dejar que divergiera.
+and responsive than re-running a prompt on an interval."* (evita el sondeo por completo y suele ser más eficiente en tokens y más ágil que volver a ejecutar un prompt a intervalos).
 
 Ajuste el intervalo con `BENTOO_DEV_PKGCHECK_INTERVAL` (segundos, por defecto 300).
 
@@ -308,10 +346,29 @@ ejecutan en un clon nuevo sin acceso a su overlay local. Use una
 
 ---
 
+## Scripts auxiliares
+
+Cinco scripts en `scripts/` hacen las comprobaciones que las sesiones seguían improvisando
+a mano. Todos son bash, **no necesitan root**, muestran `--help` y están cubiertos por tests
+bats. Los procedimientos los llaman; usted también puede.
+
+| Script | Qué demuestra | Termina con |
+|---|---|---|
+| `prove-build.sh <ebuild> [--until=unpack\|prepare\|configure\|compile\|install] [--path DIR] [--use FLAGS]` | Las fases se ejecutan, sin privilegios, contra el checkout. `PORTAGE_CONFIGROOT` privado (`/etc/portage` enlazado, `make.conf`/`repos.conf`/`bashrc` reales), `FEATURES=-userpriv -usersandbox … unprivileged`, `PORTAGE_TMPDIR` privado; PATH adicional mediante el `bashrc` privado | `VERDICT: PASS — STOPPED AT <phase> — not merged` / `VERDICT: FAIL in <phase>` |
+| `pretend-resolve.sh [--overlay DIR] [--target python3_NN] <atom>…` | `emerge -pv` resuelve con el overlay apuntando al checkout; `--target` pide un target de Python en cada átomo y señala los átomos cuyo `PYTHON_COMPAT` no lo incluye | `RESOLVES` (0) / `NEEDS CHANGES` (2) / `UNSATISFIABLE` (1) |
+| `egencache-checkout.sh [--revert] <overlay> <cat/pkg>…` | md5-cache regenerado exactamente para esos paquetes del checkout; las reescrituras colaterales se listan y, con `--revert`, se restauran | sale con 0, o con 3 si quedan cambios fuera del alcance |
+| `refresh-crates.sh [--apply] <ebuild>` | `CRATES`/`GIT_CRATES` coinciden con el nuevo `Cargo.lock` (`--apply`: `pycargoebuild -i` sobre el código fuente extraído); un tarball vendor/deps de Go coincide con `go.mod`/`go.sum` | `UP TO DATE` (0) / `STALE` (3) |
+| `verify-distfile.sh <ebuild\|Manifest> [file]` | Cada `SRC_URI` sirve los bytes del Manifest: GET (nunca HEAD), tamaño, BLAKE2B, SHA512; se nombran los 404 y las georredirecciones, y se sugieren URI alternativas | `VERDICT: PASS` (0) / `FAIL` (1) |
+
+Solo escriben en directorios temporales privados (y, en los dos que descargan,
+en el distdir), nunca instalan nada y nunca tocan `/etc/portage`.
+
+---
+
 ## Gotchas críticos (referencia)
 
-Las 11 reglas imprescindibles están centralizadas en `references/gotchas.md` y se exponen
-a los subagentes mediante la skill `bentoo-dev:gotchas` (precargada con el frontmatter
+Las 21 reglas imprescindibles están centralizadas en `references/gotchas.md` y se exponen
+al subagente `qa-checker` mediante la skill `bentoo-dev:gotchas` (precargada con el frontmatter
 `skills:`, con `user-invocable: false`):
 
 1. `eapply_user` obligatorio en un `src_prepare` sobrescrito
@@ -325,20 +382,30 @@ a los subagentes mediante la skill `bentoo-dev:gotchas` (precargada con el front
 9. `default` en `src_prepare` aplica `PATCHES` + `eapply_user`
 10. `MY_P` / `MY_PN` cuando el nombre upstream no coincide
 11. `<stabilize-allarches/>` se busca con grep, no se analiza: nunca escriba el token literal en `metadata.xml`, ni siquiera en un comentario
+12. Un bump regenera `CRATES` / los tarballs vendor de Go contra el nuevo lockfile
+13. `<eclass>_src_prepare` ya llama a `eapply_user`: sustituirlo por `default` es el error
+14. `pkgcheck scan` escribe md5-cache en un checkout escribible
+15. `egencache` necesita `--repositories-configuration` apuntando al checkout
+16. `pkgdev manifest` siempre recibe un objetivo explícito
+17. Las compilaciones sin privilegios ignoran el PATH de quien las llama (use `$PORTAGE_CONFIGROOT/etc/portage/bashrc`); un gpkg generado sin root registra el uid 1000
+18. Una prueba hasta la fase de compilación nunca llega a `src_install`
+19. Los paquetes fijados entre sí por `${PV}` se actualizan juntos
+20. Un nuevo target de Python exige que todas las dependencias lo admitan
+21. Demuestre un distfile con GET + hash, nunca con HEAD
 
-### Mantenimiento del overlay que imponen los agentes
+### Mantenimiento del overlay que imponen los procedimientos
 
 Dos reglas que no son sintaxis de ebuild pero degradan un overlay en silencio, integradas en
-`ebuild-bumper` y `overlay-maintainer`:
+los procedimientos `bump` y `clean`:
 
 - **`pkgdev manifest` siempre recibe un objetivo explícito.** Sin objetivo,
   reescribe el Manifest de todo el overlay.
 - **`metadata/md5-cache` se regenera por paquete tras un bump**, cuando el
   overlay lo mantiene; si no, la entrada de la versión anterior queda huérfana y la
-  basura crece con cada bump:
-  `egencache --repositories-configuration "$(portageq repos_config /)" --update --repo <repo> <cat>/<pkg>`.
-  `--repositories-configuration` es obligatorio en un checkout que no sea la ruta
-  que Portage tiene registrada; `egencache` ignora `PORTAGE_CONFIGROOT` / `PORTAGE_REPOSITORIES`.
+  basura crece con cada bump. `egencache-checkout.sh --revert <overlay>
+  <cat/pkg>` le da a egencache una configuración de repos cuyo `location` es el checkout
+  (`portageq repos_config /` por sí solo da la ruta registrada) y un
+  `--config-root` privado, y luego revierte lo que reescribió fuera del paquete.
 
 ---
 
@@ -379,8 +446,9 @@ marketplaces.
 1. Añada nuevos perfiles de overlay en `assets/profiles/<name>.md`.
 2. Añada nuevas plantillas en `assets/templates/`.
 3. Actualice `evals/evals.json` y `evals/trigger-queries.json` siempre que añada una skill nueva o cambie los disparadores.
-4. Incremente `version` en `.claude-plugin/plugin.json` y actualice `CHANGELOG.md`.
-5. Un mensaje nuevo que lee una **persona** (un prompt de permiso, no contexto de hook) recibe un ID en **todos** los catálogos de `scripts/lib/i18n.sh`; si no, `bats tests/i18n.bats` falla. Cuando cambie `README.md`, actualice las traducciones (`README.<lang>.md`) o indique en el PR que van con retraso.
+4. Incremente `version` en `.claude-plugin/plugin.json` (y en `.claude-plugin/marketplace.json`) y actualice `CHANGELOG.md`.
+5. Ejecute las comprobaciones locales: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh bin/*`, `claude plugin validate .`.
+6. Un mensaje nuevo que lee una **persona** (un prompt de permiso, no contexto de hook) recibe un ID en **todos** los catálogos de `scripts/lib/i18n.sh`; si no, `bats tests/i18n.bats` falla. Cuando cambie `README.md`, actualice las traducciones (`README.<lang>.md`) o indique en el PR que van con retraso.
 
 ---
 
