@@ -29,16 +29,166 @@ hook_event_name() {
     printf '%s' "${ev:-$default}"
 }
 
-# hook_ebuild_targets <payload>
-# Prints one existing *.ebuild path per line, deduplicated.
-#
-# LIMITATION: command parsing tokenises on whitespace and cannot resolve
-# quoting, `$()`, or globs. It is a guard rail, not a parser — same contract as
-# safety-rm-check.sh.
-hook_ebuild_targets() {
-    local payload="$1" fp cmd tok
-    local -a toks=()
+# hook_split_commands <command>
+# Prints one simple command per line: splits on newlines, `;`, `&&`, `||`, `|`.
+# A tokenizer, not a parser — quoting, `$()` and heredoc bodies are not
+# understood (a heredoc body just becomes lines that match no known command).
+hook_split_commands() {
+    sed -E 's/(\&\&|\|\||;|\|)/\n/g' <<<"$1"
+}
 
+# hook_resolve <dir> <path> -> absolute path, lexically (it may not exist yet).
+hook_resolve() {
+    local dir="$1" p="$2"
+    p="${p%\"}"; p="${p#\"}"; p="${p%\'}"; p="${p#\'}"
+    [[ "$p" == "~"* ]] && p="${HOME}${p#\~}"
+    [[ "$p" == /* ]] || p="$dir/$p"
+    realpath -m -- "$p"
+}
+
+# hook_cmd_write_targets <command> <cwd>
+# Prints the absolute path of every *.ebuild the command WRITES, judged from
+# the syntax alone:
+#   sed/perl with -i (in place) -> its .ebuild operands
+#   cp/mv/install/ln, git mv     -> the destination (or dir/<basename> of each
+#                                   .ebuild source when the destination is a dir)
+#   tee                          -> its .ebuild operands
+#   pycargoebuild -i X / -o Y    -> X / Y
+#   `> x.ebuild`, `>> x.ebuild`  -> x.ebuild
+# Why syntax and not "any .ebuild token in a cp|mv|sed command": over 234 real
+# sessions the Manifest reminder fired 1,030 times, ~13 of them justified — 386
+# on read-only `sed -n`, 337 on compound commands that merely contained
+# sed/cp/mv next to an ebuild path the command only read.
+# `cd DIR` segments are followed; `NAME=value` segments and $PWD / $HOME are
+# expanded in operands; any other `$` operand cannot be evaluated and is skipped.
+hook_cmd_write_targets() {
+    local cmd="$1" base="$2" seg word a dest i j n src opt
+    local -a t ops
+    local -A vars=([PWD]="$base" [HOME]="$HOME")
+    while IFS= read -r seg; do
+        read -ra t <<<"$seg" || true
+        n=${#t[@]}
+        (( n == 0 )) && continue
+        # Expand tracked variables in every token.
+        for (( j = 0; j < n; j++ )); do
+            a="${t[j]}"
+            [[ "$a" == *'$'* ]] || continue
+            local k
+            for k in "${!vars[@]}"; do
+                a="${a//\$\{$k\}/${vars[$k]}}"
+                a="${a//\$$k\//${vars[$k]}/}"
+                [[ "$a" == "\$$k" ]] && a="${vars[$k]}"
+            done
+            t[j]="$a"
+        done
+        # Output redirections, anywhere in the segment.
+        for (( j = 0; j < n; j++ )); do
+            a="${t[j]}"
+            case "$a" in
+                '>'|'>>'|'1>'|'1>>'|'>|')
+                    [[ "${t[j+1]:-}" == *.ebuild && "${t[j+1]:-}" != *'$'* ]] \
+                        && hook_resolve "$base" "${t[j+1]}" ;;
+                '>'*.ebuild|'1>'*.ebuild)
+                    a="${a#1}"; a="${a#>}"; a="${a#>}"; a="${a#|}"
+                    [[ "$a" != *'$'* ]] && hook_resolve "$base" "$a" ;;
+            esac
+        done
+        i=0
+        # A segment of bare assignments defines variables for later segments.
+        while (( i < n )) && [[ "${t[i]}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; do
+            a="${BASH_REMATCH[2]}"; a="${a%\"}"; a="${a#\"}"
+            [[ "$a" == *'$'* ]] || vars["${BASH_REMATCH[1]}"]="$a"
+            i=$(( i + 1 ))
+        done
+        while (( i < n )) && [[ "${t[i]}" =~ ^(sudo|command|env|exec|nice|ionice|timeout)$ ]]; do
+            i=$(( i + 1 ))
+        done
+        (( i < n )) || continue
+        word="${t[i]##*/}"
+        i=$(( i + 1 ))
+        if [[ "$word" == git ]]; then
+            while (( i < n )) && [[ "${t[i]}" == -* ]]; do
+                if [[ "${t[i]}" == -C ]]; then
+                    base=$(hook_resolve "$base" "${t[i+1]:-.}"); i=$(( i + 1 ))
+                fi
+                i=$(( i + 1 ))
+            done
+            [[ "${t[i]:-}" == mv ]] || continue
+            word="mv"; i=$(( i + 1 ))
+        fi
+        ops=(); opt=""
+        local inplace=0 tdir=""
+        for (( ; i < n; i++ )); do
+            a="${t[i]}"
+            if [[ -n "$opt" ]]; then
+                case "$opt" in
+                    t) tdir="$a" ;;
+                    pi) ops+=("in:$a") ;;
+                    po) ops+=("out:$a") ;;
+                esac
+                opt=""; continue
+            fi
+            case "$word:$a" in
+                sed:--in-place*|perl:-*i*) inplace=1; continue ;;
+                sed:-i*|sed:-[a-zA-Z]*i*) inplace=1; continue ;;
+                sed:-e|sed:-f|sed:--expression|sed:--file) i=$(( i + 1 )); continue ;;
+                cp:-t|mv:-t|install:-t|ln:-t) opt=t; continue ;;
+                cp:--target-directory=*|mv:--target-directory=*|install:--target-directory=*)
+                    tdir="${a#*=}"; continue ;;
+                pycargoebuild:-i|pycargoebuild:--input) opt=pi; continue ;;
+                pycargoebuild:-o|pycargoebuild:--output) opt=po; continue ;;
+            esac
+            [[ "$a" == -* || "$a" == '>'* || "$a" == '<'* || "$a" == [0-9]'>'* ]] && continue
+            [[ "$a" == *'$'* ]] && continue
+            ops+=("$a")
+        done
+        case "$word" in
+            sed|perl)
+                (( inplace )) || continue
+                for a in ${ops[@]+"${ops[@]}"}; do
+                    [[ "$a" == *.ebuild ]] && hook_resolve "$base" "$a"
+                done ;;
+            tee)
+                for a in ${ops[@]+"${ops[@]}"}; do
+                    [[ "$a" == *.ebuild ]] && hook_resolve "$base" "$a"
+                done ;;
+            pycargoebuild)
+                for a in ${ops[@]+"${ops[@]}"}; do
+                    [[ "$a" == in:*.ebuild || "$a" == out:*.ebuild ]] && hook_resolve "$base" "${a#*:}"
+                done ;;
+            cp|mv|install|ln)
+                if [[ -n "$tdir" ]]; then
+                    dest=$(hook_resolve "$base" "$tdir")
+                    for src in ${ops[@]+"${ops[@]}"}; do
+                        [[ "$src" == *.ebuild ]] && printf '%s/%s\n' "$dest" "${src##*/}"
+                    done
+                    continue
+                fi
+                (( ${#ops[@]} >= 2 )) || continue
+                dest="${ops[${#ops[@]}-1]}"
+                if [[ "$dest" == *.ebuild ]]; then
+                    hook_resolve "$base" "$dest"
+                else
+                    dest=$(hook_resolve "$base" "$dest")
+                    [[ -d "$dest" ]] || continue
+                    for src in "${ops[@]:0:${#ops[@]}-1}"; do
+                        [[ "$src" == *.ebuild ]] && printf '%s/%s\n' "$dest" "${src##*/}"
+                    done
+                fi ;;
+            cd)
+                [[ -n "${ops[0]:-}" ]] && base=$(hook_resolve "$base" "${ops[0]}")
+                vars[PWD]="$base" ;;
+        esac
+    done < <(hook_split_commands "${cmd}")
+}
+
+# hook_ebuild_targets <payload>
+# Prints one existing *.ebuild path per line, absolute, deduplicated: the
+# Write/Edit file_path, or what a Bash command wrote (hook_cmd_write_targets).
+# A Bash target must also have changed in the last BENTOO_DEV_FRESH_SECS (15 s)
+# — ctime, not mtime: `mv` keeps the mtime but a rename still bumps the ctime.
+hook_ebuild_targets() {
+    local payload="$1" fp cmd cwd tok now
     fp=$(hook_json_field "$payload" \
         '.tool_input.file_path // .tool_input.path // .file_path // .path // empty' \
         'file_path')
@@ -49,29 +199,50 @@ hook_ebuild_targets() {
 
     cmd=$(hook_json_field "$payload" '.tool_input.command // empty' 'command')
     [[ -z "$cmd" ]] && return 0
+    # Cheap exit: nothing that can write an ebuild.
+    grep -qE '(^|[[:space:];&|(])(cp|mv|sed|perl|install|ln|tee|pycargoebuild)([[:space:]]|$)|>[[:space:]]*[^[:space:]]*\.ebuild' <<<"$cmd" \
+        || return 0
+    cwd=$(hook_json_field "$payload" '.cwd // empty' 'cwd')
+    [[ -n "$cwd" && -d "$cwd" ]] || cwd="$(pwd)"
 
-    # Only file-shuffling commands can create or alter an ebuild without Write/Edit.
-    grep -qE '(^|[[:space:];&|(])(cp|mv|sed|install|tee)([[:space:]]|$)' <<<"$cmd" || return 0
-
-    cmd="${cmd//$'\n'/ }"
-    read -ra toks <<<"$cmd"
-    local now
     now=$(date +%s)
-    for tok in "${toks[@]}"; do
-        [[ "$tok" == -* ]] && continue
-        tok="${tok%\"}"; tok="${tok#\"}"
-        tok="${tok%\'}"; tok="${tok#\'}"
-        [[ "$tok" == *.ebuild ]] || continue
+    while IFS= read -r tok; do
         [[ -f "$tok" ]] || continue
-        # Only files this command actually changed. Without it, `sed -n 1,40p
-        # foo.ebuild` and the *source* of `cp old.ebuild new.ebuild` were linted
-        # and "reminded" too, injecting context for files nobody wrote. ctime,
-        # not mtime: `mv` keeps the mtime but a rename still bumps the ctime.
         (( now - $(stat -c %Z -- "$tok" 2>/dev/null || echo 0) <= ${BENTOO_DEV_FRESH_SECS:-15} )) || continue
-        # Absolute, so the package name and the suggested `ebuild … manifest`
-        # do not depend on the cwd (a relative path reported the package as ".").
         readlink -f -- "$tok"
-    done | awk '!seen[$0]++'
+    done < <(hook_cmd_write_targets "$cmd" "$cwd") | awk '!seen[$0]++'
+}
+
+# hook_edit_touches_sources <payload> <ebuild>
+# Returns 0 when an Edit payload changed something that decides the distfiles:
+# SRC_URI itself, CRATES / GIT_CRATES / EGO_SUM, a URL or a `name@version`
+# crate line, or any variable SRC_URI expands (followed one level: MY_P ->
+# MY_PV). 44 reminders in the mined sessions came from Edits that changed only
+# dependencies or phases. Non-Edit payloads, and payloads that cannot be read
+# without jq, return 0 (unknown means check).
+hook_edit_touches_sources() {
+    local payload="$1" eb="$2" old new diff srcblock v
+    local -a names=(SRC_URI CRATES GIT_CRATES EGO_SUM EGO_VENDOR)
+    command -v jq >/dev/null 2>&1 || return 0
+    old=$(jq -r '.tool_input.old_string // empty' <<<"$payload" 2>/dev/null)
+    new=$(jq -r '.tool_input.new_string // empty' <<<"$payload" 2>/dev/null)
+    [[ -z "$old" && -z "$new" ]] && return 0
+    diff="${old}"$'\n'"${new}"
+    grep -qE 'https?://|^[[:space:]]*[A-Za-z0-9_.-]+@[0-9]' <<<"$diff" && return 0
+    srcblock=$(awk '
+        f { print; if (index($0, "\"")) f = 0; next }
+        /^[[:space:]]*SRC_URI\+?=/ { print; if (gsub(/"/, "\"") < 2) f = 1 }' "$eb" 2>/dev/null)
+    mapfile -t -O "${#names[@]}" names < <(grep -oE '\$\{?[A-Z_][A-Z0-9_]*' <<<"$srcblock" \
+        | tr -d '{$' | grep -vxE 'P|PN|PV|PR|PF|PVR|WORKDIR|S|T|D|ED|FILESDIR' | sort -u)
+    for v in "${names[@]:5}"; do
+        mapfile -t -O "${#names[@]}" names < <(grep -E "^[[:space:]]*${v}=" "$eb" 2>/dev/null \
+            | grep -oE '\$\{?[A-Z_][A-Z0-9_]*' | tr -d '{$' \
+            | grep -vxE 'P|PN|PV|PR|PF|PVR' | sort -u)
+    done
+    for v in "${names[@]}"; do
+        grep -qE "(^|[^A-Za-z0-9_])${v}\+?=" <<<"$diff" && return 0
+    done
+    return 1
 }
 
 # hook_overlay_root <ebuild>
@@ -104,7 +275,10 @@ hook_is_thin() {
 hook_manifest_needs_regen() {
     local eb="$1" thin="$2" dir mf pv base dist h
     local -a hashes=()
-    grep -q '^[[:space:]]*SRC_URI' "$eb" 2>/dev/null || return 1
+    local assigns
+    # Only a non-empty SRC_URI owes a distfile: `SRC_URI=""` (or none) does not.
+    assigns=$(grep -E '^[[:space:]]*SRC_URI\+?=' "$eb" 2>/dev/null) || return 1
+    grep -qvE "^[[:space:]]*SRC_URI\+?=(\"\"|''|)[[:space:]]*$" <<<"$assigns" || return 1
     dir=$(dirname -- "$eb")
     mf="$dir/Manifest"
     [[ -f "$mf" ]] || return 0
@@ -135,6 +309,23 @@ hook_manifest_needs_regen() {
     base="${pv%%_*}"
     grep -qF -e "$base" -e "${base//./_}" <<<"$dist" && return 1
     return 0
+}
+
+# hook_manifest_cmd <ebuild>
+# The command that refreshes <ebuild>'s Manifest, always with an explicit
+# target: `pkgdev manifest` with no target rewrites every Manifest under the
+# cwd, which at the overlay root is the whole tree. pkgdev is preferred (the
+# mined sessions used it 211 times vs 21 for `ebuild … manifest`); it must run
+# inside the repository, hence the `cd`.
+hook_manifest_cmd() {
+    local eb="$1" root dir
+    dir=$(dirname -- "$eb")
+    if command -v pkgdev >/dev/null 2>&1 && root=$(hook_overlay_root "$eb"); then
+        printf 'cd %s && pkgdev manifest %s/%s' "$root" \
+            "$(basename -- "$(dirname -- "$dir")")" "$(basename -- "$dir")"
+    else
+        printf 'ebuild %s manifest' "$eb"
+    fi
 }
 
 # hook_touched_file <payload>

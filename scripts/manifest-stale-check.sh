@@ -69,7 +69,7 @@ for eb in "${CANDIDATES[@]}"; do
     dir=$(dirname -- "$eb")
     pkg="$(basename -- "$(dirname -- "$dir")")/$(basename -- "$dir")"
     if hook_manifest_needs_regen "$eb" "${THIN_OF[$root]}"; then
-        STALE+=("$pkg/$(basename -- "$eb"): Manifest has no DIST entry — run \`ebuild $eb manifest\`")
+        STALE+=("$pkg/$(basename -- "$eb"): Manifest has no DIST entry — run \`$(hook_manifest_cmd "$eb")\`")
         PENDING+=("$eb")
     fi
     # A package directory written this turn must carry metadata.xml (this used

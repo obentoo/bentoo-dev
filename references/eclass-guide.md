@@ -1,6 +1,6 @@
 # Gentoo Eclass Guide
 
-Organized by category. For each eclass: when to use, key variables/functions, and working examples from the bentoo overlay.
+Organized by category. For each eclass: when to use, key variables/functions, and working real-world examples.
 
 **Canonical references** (for any eclass not covered in depth here):
 - https://api.gentoo.org/eclass-reference/all-eclasses.html — auto-generated reference for **every** eclass.
@@ -23,7 +23,7 @@ Organized by category. For each eclass: when to use, key variables/functions, an
 - `cmake_src_compile` / `cmake_src_install` — build and install phases
 
 ```bash
-# Real example: vulkan-headers in this overlay
+# Real example: vulkan-headers
 inherit cmake
 
 src_configure() {
@@ -128,7 +128,7 @@ src_compile() {
 - `EGIT_COMMIT` — specific commit, tag, or branch to fetch
 - `git-r3_src_unpack` — fetches and unpacks the repo (called automatically)
 
-**Standard dual live/snapshot pattern** (from vulkan-headers in this overlay):
+**Standard dual live/snapshot pattern** (real-world example: vulkan-headers):
 ```bash
 MY_PN=Vulkan-Headers
 inherit cmake
@@ -237,7 +237,7 @@ inherit cargo
 - `go_ldflags` — convention for passing ldflags
 
 ```bash
-# Real example: docker-buildx in this overlay
+# Real example: docker-buildx
 inherit go-module
 
 SRC_URI="https://github.com/docker/buildx/archive/refs/tags/v${PV}.tar.gz -> ${P}.tar.gz"
@@ -420,7 +420,7 @@ src_unpack() {
 }
 ```
 
-**Typical .deb ebuild structure** (from kiro in this overlay):
+**Typical .deb ebuild structure** (a proprietary Electron editor shipped as .deb):
 ```bash
 inherit unpacker xdg desktop
 
@@ -567,7 +567,7 @@ inherit pax-utils
 
 src_install() {
     # ...
-    pax-mark m "${ED}/opt/cursor/cursor"  # mark as needing PaX mprotect exemption
+    pax-mark m "${ED}/opt/fooeditor/fooeditor"  # mark as needing PaX mprotect exemption
 }
 ```
 
@@ -587,13 +587,13 @@ src_install() {
 }
 ```
 
-**Real example** (from cursor ebuild in this overlay):
+**Real example** (fooeditor):
 ```bash
 inherit shell-completion
 
 src_install() {
-    newbashcomp usr/share/bash-completion/completions/cursor cursor
-    newzshcomp usr/share/zsh/vendor-completions/_cursor _cursor
+    newbashcomp usr/share/bash-completion/completions/fooeditor fooeditor
+    newzshcomp usr/share/zsh/vendor-completions/_fooeditor _fooeditor
 }
 ```
 
@@ -609,7 +609,7 @@ inherit optfeature
 pkg_postinst() {
     xdg_pkg_postinst
     optfeature "desktop notifications" x11-libs/libnotify
-    optfeature "keyring support inside cursor" "virtual/secret-service"
+    optfeature "keyring support inside fooeditor" "virtual/secret-service"
     optfeature "Wayland support" "gui-libs/xdg-desktop-portal-wlr"
 }
 ```
@@ -772,7 +772,7 @@ multilib_src_configure() {
 **When to use**: CMake or Meson packages needing multilib builds (like mesa).
 
 ```bash
-# From mesa in this overlay:
+# From mesa:
 inherit meson-multilib
 
 multilib_src_configure() {
@@ -799,7 +799,7 @@ multilib_src_configure() {
 - `LLVM_REQUIRED_USE` — must be included in REQUIRED_USE when LLVM is optional
 
 ```bash
-# From mesa in this overlay:
+# From mesa:
 LLVM_COMPAT=( {18..21} )
 LLVM_OPTIONAL=1
 

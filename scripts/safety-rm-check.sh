@@ -108,15 +108,34 @@ while IFS= read -r seg; do
             continue
         fi
         p=$(resolve "$dir" "$a")
-        if [[ "$a" == *'*'* && "$a" == *.ebuild* ]]; then
-            hook_overlay_root "$(dirname -- "$p")/x.ebuild" >/dev/null 2>&1 \
-                && ASK+=("$(i18n_msg rm.ask.glob dir="$(dirname -- "$p")")")
+        if [[ "$a" == *[*?[]* && "$a" == *.ebuild* ]]; then
+            # Expand the glob the way the shell will, then judge each match
+            # like an explicit operand: `rm foo-0.*.ebuild` beside a foo-1.0
+            # removes old versions only and needs no prompt. A glob that
+            # cannot be expanded here (variables, quoting) still asks.
+            mapfile -t matches < <(compgen -G "$p" || true)
+            if (( ${#matches[@]} == 0 )); then
+                hook_overlay_root "$(dirname -- "$p")/x.ebuild" >/dev/null 2>&1 \
+                    && ASK+=("$(i18n_msg rm.ask.glob dir="$(dirname -- "$p")")")
+            fi
+            for m in ${matches[@]+"${matches[@]}"}; do
+                [[ -f "$m" ]] && hook_overlay_root "$m" >/dev/null && REMOVED["$(realpath -m -- "$m")"]=1
+            done
             continue
         fi
         if [[ "$p" == *.ebuild ]]; then
             [[ -f "$p" ]] && hook_overlay_root "$p" >/dev/null && REMOVED["$p"]=1
         elif (( recursive )) && [[ -d "$p" ]]; then
-            # A recursive rm that reaches ebuilds of an overlay package.
+            # A whole overlay checkout whose work is all in git (a finished
+            # worktree, a scratch clone) loses nothing git does not keep.
+            if [[ -f "$p/metadata/layout.conf" ]] \
+               && [[ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" == "$p" ]] \
+               && [[ -z "$(git -C "$p" status --porcelain 2>/dev/null)" ]]; then
+                continue
+            fi
+            # A recursive rm that reaches ebuilds of an overlay package. Temp
+            # and build dirs ($PORTAGE_TMPDIR, /tmp/...) hold no overlay
+            # layout, so they pass.
             eb=$(find "$p" -maxdepth 3 -name '*.ebuild' -type f -print -quit 2>/dev/null || true)
             [[ -n "$eb" ]] && hook_overlay_root "$eb" >/dev/null \
                 && ASK+=("$(i18n_msg rm.ask.recursive path="$p")")

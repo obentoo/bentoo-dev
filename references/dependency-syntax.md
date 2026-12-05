@@ -43,7 +43,7 @@ dev-libs/foo[ssl(-)]        # ssl enabled; if foo doesn't have this flag,
 **`(+)` and `(-)` modifiers**: Used for flags added in newer versions of a package. `(+)` says "if this flag doesn't exist in the dep, assume it's ON" — useful for flags that were implicit before being made explicit.
 
 ```bash
-# Real example from mesa in this overlay:
+# Real example (mesa):
 >=media-libs/mesa-17.1.0[gbm(+)]
 # gbm(+) means: if mesa doesn't have gbm USE flag (older version), assume gbm is available
 ```
@@ -119,7 +119,7 @@ RDEPEND="
     )
 "
 
-# Real example from cursor in this overlay:
+# Real example (fooeditor):
 RDEPEND="
     || (
         sys-apps/systemd
@@ -192,7 +192,7 @@ REQUIRED_USE="a? ( b )"
 # Negation: if a is enabled, b must NOT be enabled
 REQUIRED_USE="a? ( !b )"
 
-# Combined example from mesa in this overlay:
+# Combined example (mesa):
 REQUIRED_USE="
     llvm? ( ${LLVM_REQUIRED_USE} )
     video_cards_i915? ( llvm )

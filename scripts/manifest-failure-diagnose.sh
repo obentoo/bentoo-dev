@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# PostToolUseFailure hook: detects failures of `ebuild <path> manifest`
+# PostToolUseFailure hook: detects failures of `ebuild <path> manifest` or
+# `pkgdev manifest`
 # (the most common Gentoo workflow failure mode) and emits diagnostic
 # additionalContext so Claude can suggest next steps without re-reading
 # the full error stream.
@@ -33,7 +34,7 @@ else
 fi
 
 # Only react to `ebuild ... manifest` failures.
-if ! grep -qE '\bebuild[[:space:]]+.*[[:space:]]+manifest\b' <<<"$CMD"; then
+if ! grep -qE '\bebuild[[:space:]]+.*[[:space:]]+manifest\b|\bpkgdev[[:space:]]+manifest\b' <<<"$CMD"; then
     exit 0
 fi
 
@@ -41,9 +42,9 @@ DIAG="generic ebuild manifest failure"
 if grep -qiE 'network is unreachable|connection refused|could not connect|name or service not known' <<<"$ERR"; then
     DIAG="network unreachable — verify connectivity, then re-run; check SRC_URI hostname"
 elif grep -qiE 'checksum failed|manifest mismatch|digest.*differ' <<<"$ERR"; then
-    DIAG="distfile checksum mismatch — upstream tarball likely changed; remove old DIST entry from Manifest and re-run"
+    DIAG="distfile checksum mismatch — upstream tarball likely changed (or a CDN served a stale copy); fetch it with GET and compare the hash before dropping the old DIST entry and re-running"
 elif grep -qiE '404|not found|http error 4' <<<"$ERR"; then
-    DIAG="SRC_URI returned 4xx — URL likely dead; check upstream release page for new tarball location"
+    DIAG="SRC_URI returned 4xx — URL dead or geo-redirected to a mirror without the file; check upstream for the new location or add a fallback URI"
 elif grep -qiE 'permission denied' <<<"$ERR"; then
     DIAG="permission denied — ensure overlay dir is writable and \$DISTDIR is accessible"
 fi

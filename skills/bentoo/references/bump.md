@@ -50,8 +50,10 @@ in a directory (the `safety-rm-check` hook asks before that happens).
 
 ## Step 5 — Manifest
 
-`ebuild <path-to-new-ebuild> manifest` — must exit 0; a fetch failure means
-SRC_URI or network. Under thin-manifests the old DIST entry is replaced
+`cd <overlay-root> && pkgdev manifest <category>/<package>` — always with the
+explicit target (a bare `pkgdev manifest` at the root rewrites every Manifest);
+`ebuild <path-to-new-ebuild> manifest` when pkgdev is missing. Must exit 0; a
+fetch failure means SRC_URI or network. Under thin-manifests the old DIST entry is replaced
 automatically; do not edit the Manifest by hand.
 
 ## Step 6 — md5-cache (only if the overlay ships `metadata/md5-cache/`)

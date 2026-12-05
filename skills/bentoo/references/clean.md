@@ -52,8 +52,8 @@ Build the full list before changing anything.
   unless explicitly asked.
 
 **Regenerating Manifests**
-- `ebuild <newest-ebuild> manifest` per package (or `pkgdev manifest
-  <cat>/<pkg>`, never bare).
+- `cd <overlay-root> && pkgdev manifest <cat>/<pkg>` per package (never bare),
+  or `ebuild <newest-ebuild> manifest` when pkgdev is missing.
 - This refreshes DIST lines for distfiles still referenced; it does not
   necessarily drop lines whose ebuild still exists. Verify before deleting any
   DIST line by hand.

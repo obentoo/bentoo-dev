@@ -85,10 +85,24 @@ if (( USE_ENV )); then
     done < <(printf '%s\n' "$CONTENT" | grep -ohE '@@[A-Z_]+@@' | sort -u || true)
 fi
 
+# metadata.xml: with no maintainer email (an empty userConfig default and no
+# profile value) or type "nobody", a <maintainer> block would be invalid or a
+# lie. Replace it with the conventional `<!-- maintainer-needed -->` comment
+# and say so on stderr, so the caller can ask the user instead.
+if grep -q '<email>@@MAINTAINER_EMAIL@@</email>\|<maintainer type="nobody">' <<<"$CONTENT" \
+   && { [[ -z "${VARS[MAINTAINER_EMAIL]:-${MAINTAINER_EMAIL:-}}" ]] \
+        || [[ "${VARS[MAINTAINER_TYPE]:-${MAINTAINER_TYPE:-}}" == nobody ]]; }; then
+    CONTENT=$(awk '
+        /^[[:space:]]*<maintainer type=/ { skip = 1; print "\t<!-- maintainer-needed -->"; next }
+        skip && /<\/maintainer>/ { skip = 0; next }
+        !skip' <<<"$CONTENT")
+    echo "render-template: no maintainer (maintainer_email empty or type nobody); wrote <!-- maintainer-needed -->" >&2
+fi
+
 # metadata.xml: <name> is optional (GLEP 68). If MAINTAINER_NAME was not
 # provided, drop the whole <name>…</name> line rather than leaving a literal
 # placeholder (which would be invalid against the DTD).
-if [[ -z "${MAINTAINER_NAME:-}" ]]; then
+if [[ -z "${VARS[MAINTAINER_NAME]:-${MAINTAINER_NAME:-}}" ]]; then
     CONTENT=$(printf '%s\n' "$CONTENT" | grep -v '<name>@@MAINTAINER_NAME@@</name>' || true)
 fi
 

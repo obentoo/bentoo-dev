@@ -78,7 +78,11 @@ Then fill in the package-specific parts (DEPEND/RDEPEND/BDEPEND, phase tweaks).
 From `${CLAUDE_PLUGIN_ROOT}/assets/templates/metadata.xml`:
 - `<maintainer type="…">` with `<email>` and `<name>` from
   `CLAUDE_PLUGIN_OPTION_MAINTAINER_EMAIL` / `_NAME` / `_TYPE`, falling back to
-  the loaded overlay profile
+  the loaded overlay profile. The plugin ships these **empty**: when neither
+  source gives an email, ask the user for one (or whether the package should
+  be `maintainer-needed`). `render-template.sh` never invents one — with no
+  email it writes `<!-- maintainer-needed -->` instead of the block, and says
+  so on stderr.
 - `<longdescription>` summarizing the package
 - a `<use>` entry for every flag in IUSE
 - `<upstream>` with the homepage / bug tracker when known
@@ -90,7 +94,8 @@ Create `<category>/<package>/` under the overlay root the user named. Create
 
 ## Step 6 — Manifest
 
-`ebuild <path-to-ebuild> manifest` — must exit 0. On failure, fix SRC_URI or
+`cd <overlay-root> && pkgdev manifest <category>/<package>` (explicit target,
+never bare), or `ebuild <path-to-ebuild> manifest` — must exit 0. On failure, fix SRC_URI or
 network access before going on. The Stop hook blocks the turn while a written
 ebuild still has no DIST entry for its version, or a package directory you
 wrote has no `metadata.xml` / `Manifest`.

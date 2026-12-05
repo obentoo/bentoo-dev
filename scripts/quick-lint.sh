@@ -100,14 +100,16 @@ lint_ebuild() {
     fi
 
     # SLOT is mandatory in EAPI 8 — there is no implicit default.
-    if ! grep -qE '^[[:space:]]*SLOT=' "$eb" && ! eclass_sets "$eb" SLOT; then
+    # Assigned anywhere a statement can start: top level, indented inside an
+    # `if`, or after `&&` / `||` / `{` (`[[ ${PV} == *9999 ]] && SLOT=live`).
+    if ! grep -qE '(^|[;&|{(][[:space:]]*|^[[:space:]]+)SLOT=' "$eb" && ! eclass_sets "$eb" SLOT; then
         LINT_ERRORS+=("Missing SLOT declaration")
     fi
 
     # LICENSE is mandatory too, except for package classes that install no
     # files: virtual/*, acct-user/*, acct-group/*. Flagging those would train
     # the reader to ignore the check.
-    if ! grep -qE '^[[:space:]]*LICENSE\+?=' "$eb" && ! eclass_sets "$eb" LICENSE; then
+    if ! grep -qE '(^|[;&|{(][[:space:]]*|^[[:space:]]+)LICENSE\+?=' "$eb" && ! eclass_sets "$eb" LICENSE; then
         category=$(basename -- "$(dirname -- "$(dirname -- "$(readlink -f -- "$eb")")")")
         case "$category" in
             virtual|acct-user|acct-group) : ;;

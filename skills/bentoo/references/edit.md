@@ -35,7 +35,9 @@ reformat what you are not changing.
 - New USE flag: in IUSE, conditional dep block if needed, `<flag>` in metadata.xml
 - New dependency: correct class and slot operator
 - New patch: file exists under `files/`, referenced correctly
-- SRC_URI change: regenerate the Manifest (`ebuild <path> manifest`, exit 0)
+- SRC_URI change: regenerate the Manifest (`cd <overlay-root> && pkgdev manifest
+  <category>/<package>`, explicit target, exit 0). A change that touches neither
+  SRC_URI nor a variable it expands needs no Manifest run under thin-manifests.
 
 ## Step 5 — Report
 

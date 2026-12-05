@@ -23,19 +23,19 @@
     "maintainer_email": {
       "type": "string",
       "title": "Maintainer email",
-      "description": "Default <email> in metadata.xml for new packages.",
-      "default": "lucascs@protonmail.com"
+      "description": "Default <email> in metadata.xml for new packages. Empty: the create procedure asks, or falls back to the overlay profile; with no email at all the <maintainer> block is replaced by a maintainer-needed comment.",
+      "default": ""
     },
     "maintainer_name": {
       "type": "string",
       "title": "Maintainer name",
-      "description": "Default <name> in metadata.xml for new packages.",
-      "default": "lucascouts"
+      "description": "Default <name> in metadata.xml for new packages (optional per GLEP 68; omitted when empty).",
+      "default": ""
     },
     "maintainer_type": {
       "type": "string",
       "title": "Maintainer type (person|project|nobody)",
-      "description": "Value of the type= attribute on <maintainer> in metadata.xml.",
+      "description": "Value of the type= attribute on <maintainer> in metadata.xml. 'nobody' writes a maintainer-needed comment instead of a <maintainer> block.",
       "default": "person"
     },
     "default_keywords": {
@@ -48,6 +48,12 @@
       "type": "directory",
       "title": "Preferred overlay path",
       "description": "Optional default overlay path; auto-detected if empty."
+    },
+    "pkgcheck_watch": {
+      "type": "boolean",
+      "title": "Background pkgcheck watch",
+      "description": "Run the pkgcheck-watch monitor: rescans the active overlay when its git state changes and reports new ERROR findings. Off by default: each scan costs ~8-10 s of CPU. A writable checkout is scanned through a private mirror, never in place.",
+      "default": false
     }
   },
   "experimental": {
