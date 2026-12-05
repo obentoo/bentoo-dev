@@ -28,7 +28,7 @@ find all `*.ebuild` files within it. Process each ebuild independently.
 
 ### Step 2 — Mechanical checks (run the linter, do not re-derive them)
 
-Seven of the checks below are pure text matching. Run them **once, as a batch**,
+Eight of the checks below are pure text matching. Run them **once, as a batch**,
 instead of reading each ebuild and reproducing them:
 
 ```
@@ -38,8 +38,12 @@ bash ${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh --json <ebuild> [<ebuild> ...]
 It returns `{results:[{file,errors,warnings}], summary:{files,errors,warnings,status}}`
 and covers: **EAPI declaration**, **copyright header on line 1**, **copyright
 year current**, **`eapply_user`/`default` inside `src_prepare()`**, **empty
-KEYWORDS on 9999**, **SLOT declared**, **LICENSE declared**. Report its findings
-verbatim; they are deterministic and cost no tokens to produce.
+KEYWORDS on 9999**, **SLOT declared**, **LICENSE declared** (including SLOT /
+LICENSE set by an inherited eclass), and **pinned partners**: a dependency on
+`~cat/pkg-${PV}` or `=cat/pkg-${PV}*` whose partner does not exist at that
+version (one of a coupled pair bumped alone; an `|| ( … )` group needs one
+alternative). Report its findings verbatim; they are deterministic and cost no
+tokens to produce.
 
 Severity comes from the linter, which follows PMS: missing `SLOT` or `LICENSE`
 is an **error** (SLOT has no implicit default in EAPI 8), a stale copyright year
@@ -87,8 +91,9 @@ considered worth writing a script for.
 - Several accept `--self-test`, which validates the script itself without
   touching the tree — useful when a red needs to be attributed.
 - Exit `1` means a real gap; report the script's own message verbatim.
-- `check-edk2-dbx-freshness.sh` needs the network and exits `2` when the network
-  (not the package) is the problem — report that as INFO, not ERROR.
+- A script that needs the network may exit `2` when the network (not the
+  package) is the problem — report that as INFO, not ERROR, when its own
+  `--help` documents that code.
 - These scripts are read-only by contract. If one is not, do not run it: this
   agent must not modify files.
 
@@ -97,8 +102,20 @@ considered worth writing a script for.
 Run:
 
 ```
-command -v pkgcheck && pkgcheck scan <path>
+command -v pkgcheck && pkgcheck scan --cache=-git <cat/pkg>
 ```
+
+`pkgcheck scan` rewrites `metadata/md5-cache` in the tree it scans, which
+breaks this agent's read-only contract in a checkout someone else commits from.
+Unless the caller says the checkout is theirs, scan a copy:
+
+```
+tmp=$(mktemp -d) && rsync -a --exclude=/.git <overlay>/ "$tmp/" \
+    && (cd "$tmp" && pkgcheck scan --cache=-git <cat/pkg>); rm -rf "$tmp"
+```
+
+`--cache=-git` keeps the scan complete on packages that are not committed yet
+(the git addon aborts on them).
 
 If pkgcheck is available, capture its output and include it verbatim in the
 report under a `pkgcheck output` section. If pkgcheck is not available, note

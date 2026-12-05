@@ -94,5 +94,16 @@
     "run emerge --sync",
     "help me configure make.conf",
     "review this pull request"
-  ]
+  ],
+  "compat": {
+    "should_trigger": [
+      "add python3_15 to PYTHON_COMPAT across dev-python/* in my overlay",
+      "can every package in the overlay support python 3.15 now?",
+      "python compat sweep: which packages still lack python3_15 and why"
+    ],
+    "should_not_trigger": [
+      "what is PYTHON_COMPAT?",
+      "which python version is my system default?"
+    ]
+  }
 }

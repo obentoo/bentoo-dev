@@ -498,6 +498,53 @@ kernel_repo() {  # a fixture ::gentoo with kernel-build -> kernel-install
     [[ "$output" == *"Missing SLOT"* ]]
 }
 
+# Coupled packages: one of a ${PV}-pinned pair bumped alone (mesa_clc
+# published without mesa, a library without its bindings).
+@test "quick-lint: warns when a ~cat/pkg-\${PV} partner is missing at that version" {
+    mkdir -p "$OV/media-libs/mesa" "$OV/media-libs/mesa_clc"
+    printf '# Copyright 2026\nEAPI=8\nSLOT="0"\nLICENSE="MIT"\nBDEPEND="~media-libs/mesa_clc-${PV}"\nRDEPEND="=dev-libs/bind-${PV}*"\n' \
+        > "$OV/media-libs/mesa/mesa-26.1.0.ebuild"
+    : > "$OV/media-libs/mesa_clc/mesa_clc-26.0.0.ebuild"
+    repo="$BATS_TEST_TMPDIR/gentoo"; mkdir -p "$repo/dev-libs/bind"
+    : > "$repo/dev-libs/bind/bind-26.1.0-r1.ebuild"
+    BENTOO_DEV_GENTOO_REPO="$repo" run "$SCRIPTS/quick-lint.sh" "$OV/media-libs/mesa/mesa-26.1.0.ebuild"
+    [[ "$output" == *"Pinned partner ~media-libs/mesa_clc-\${PV} has no mesa_clc-26.1.0 in this overlay"* ]]
+    [[ "$output" != *"dev-libs/bind"* ]]     # ::gentoo has it (as -r1)
+    : > "$OV/media-libs/mesa_clc/mesa_clc-26.1.0.ebuild"
+    BENTOO_DEV_GENTOO_REPO="$repo" run "$SCRIPTS/quick-lint.sh" "$OV/media-libs/mesa/mesa-26.1.0.ebuild"
+    [[ "$output" != *"Pinned partner"* ]]
+    rm -rf "$OV/media-libs"
+}
+
+@test "quick-lint: a pinned partner absent everywhere warns; a live ebuild is exempt" {
+    mkdir -p "$OV/dev-python/bindings"
+    printf '# Copyright 2026\nEAPI=8\nSLOT="0"\nLICENSE="MIT"\nRDEPEND="=dev-libs/core-${PV}*"\n' \
+        > "$OV/dev-python/bindings/bindings-3.0.ebuild"
+    BENTOO_DEV_GENTOO_REPO="$BATS_TEST_TMPDIR/none" run "$SCRIPTS/quick-lint.sh" "$OV/dev-python/bindings/bindings-3.0.ebuild"
+    [[ "$output" == *"exists neither in this overlay nor in ::gentoo at 3.0"* ]]
+    cp "$OV/dev-python/bindings/bindings-3.0.ebuild" "$OV/dev-python/bindings/bindings-9999.ebuild"
+    BENTOO_DEV_GENTOO_REPO="$BATS_TEST_TMPDIR/none" run "$SCRIPTS/quick-lint.sh" "$OV/dev-python/bindings/bindings-9999.ebuild"
+    [[ "$output" != *"Pinned partner"* ]]
+    rm -rf "$OV/dev-python"
+}
+
+@test "quick-lint: an any-of group of pinned partners needs only one alternative" {
+    mkdir -p "$OV/virtual/dist-kernel" "$OV/sys-kernel/my-kernel"
+    eb="$OV/virtual/dist-kernel/dist-kernel-7.3.5.ebuild"
+    printf '# Copyright 2026\nEAPI=8\nSLOT="0"\nRDEPEND="\n\t|| (\n\t\t~sys-kernel/gentoo-kernel-${PV}\n\t\t~sys-kernel/my-kernel-${PV}\n\t)\n"\n' > "$eb"
+    BENTOO_DEV_GENTOO_REPO="$BATS_TEST_TMPDIR/none" run "$SCRIPTS/quick-lint.sh" "$eb"
+    [[ "$output" == *"Pinned any-of group ( ~sys-kernel/gentoo-kernel-\${PV} ~sys-kernel/my-kernel-\${PV} ): no alternative exists at 7.3.5"* ]]
+    : > "$OV/sys-kernel/my-kernel/my-kernel-7.3.5.ebuild"
+    BENTOO_DEV_GENTOO_REPO="$BATS_TEST_TMPDIR/none" run "$SCRIPTS/quick-lint.sh" "$eb"
+    [[ "$output" != *"Pinned"* ]]
+    # An alternative the linter cannot judge (${PV%_p*}) satisfies the group.
+    rm "$OV/sys-kernel/my-kernel/my-kernel-7.3.5.ebuild"
+    sed -i 's|~sys-kernel/my-kernel-${PV}|~sys-kernel/my-kernel-${PV%_p*}|' "$eb"
+    BENTOO_DEV_GENTOO_REPO="$BATS_TEST_TMPDIR/none" run "$SCRIPTS/quick-lint.sh" "$eb"
+    [[ "$output" != *"Pinned"* ]]
+    rm -rf "$OV/virtual" "$OV/sys-kernel"
+}
+
 # ------------------------------------------------------------ pkgcheck -------
 
 @test "pkgcheck monitor: one baseline line, then only new findings" {

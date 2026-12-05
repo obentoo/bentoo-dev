@@ -12,7 +12,10 @@
 #   --target   a Python implementation, e.g. python3_15: adds
 #              `<atom> python_targets_<impl>` for every atom given. The
 #              resolver then asks for the same target on each Python
-#              dependency, and fails when one does not support it.
+#              dependency, and fails when one does not support it. An atom
+#              whose own PYTHON_TARGETS lacks the target (not in its
+#              PYTHON_COMPAT: emerge silently ignores the flag) is reported
+#              as UNSUPPORTED and makes the verdict UNSATISFIABLE.
 #
 # Verdict (last line), exit status:
 #   VERDICT: RESOLVES                      0
@@ -99,6 +102,20 @@ if (( rc != 0 )); then
     grep -E '^(emerge: there are no|!!! |\(dependency required by|.*masked by:)' "$LOG" | head -15 | sed 's/^/  /' || true
     echo "VERDICT: UNSATISFIABLE"
     exit 1
+fi
+if [[ -n "$TARGET" ]]; then
+    UNSUP=()
+    for a in "${ATOMS[@]}"; do
+        cp=$(sed -E 's/^[<>=~!]+//; s/:.*$//; s/\[.*$//; s/-[0-9][^/]*$//' <<<"$a")
+        line=$(grep -E "^\[(ebuild|binary)[^]]*\] ${cp//+/\\+}-[0-9]" "$LOG" | head -1 || true)
+        [[ -n "$line" ]] || continue
+        grep -qE "PYTHON_TARGETS=\"([^\"]* )?\*?${TARGET}\*?( |\")" <<<"$line" || UNSUP+=("$a")
+    done
+    if (( ${#UNSUP[@]} > 0 )); then
+        echo "pretend-resolve: UNSUPPORTED — ${TARGET} is not in the PYTHON_COMPAT of: ${UNSUP[*]}"
+        echo "VERDICT: UNSATISFIABLE"
+        exit 1
+    fi
 fi
 if grep -qE 'The following (USE|keyword|license|mask) changes are necessary' "$LOG"; then
     echo "pretend-resolve: emerge proposes:"

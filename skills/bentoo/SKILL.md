@@ -3,7 +3,8 @@ name: bentoo
 description: >
   Full maintenance of Gentoo ebuilds and overlays behind a single entry point.
   Takes a natural-language instruction, routes it to the right operation
-  (create / bump / edit / QA / clean overlay), and asks when it is ambiguous.
+  (create / bump / edit / QA / clean overlay / Python compat), and asks when it
+  is ambiguous.
 when_to_use: >
   Use for ANY operation on Gentoo ebuilds or overlays. Triggers:
   "create ebuild", "new package", "package from source/deb/AppImage/git",
@@ -14,7 +15,9 @@ when_to_use: >
   "pkgcheck", "audit ebuild", "clean overlay", "prune old versions",
   "remove old versions", "regenerate manifests", "refresh manifests",
   "fix overlay health", "create news item", "record pkgmove", "package move",
-  "mask a package", "new overlay", "bootstrap overlay", "init repository".
+  "mask a package", "new overlay", "bootstrap overlay", "init repository",
+  "add python 3.15", "add python3_15 to PYTHON_COMPAT", "new python target",
+  "python compat sweep".
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, Agent
 argument-hint: "<natural-language instruction>"
 paths:
@@ -71,8 +74,8 @@ $ARGUMENTS
 ## Step 1 — Classify the intent
 
 Read `$ARGUMENTS` together with the conversation context and settle on ONE of the
-six intents below. **If the input is empty**, ask the user what they want to do
-and list the six options.
+seven intents below. **If the input is empty**, ask the user what they want to do
+and list the seven options.
 
 | Intent | When it applies | Runs | Reference |
 |--------|-----------------|------|-----------|
@@ -82,6 +85,7 @@ and list the six options.
 | `qa`     | Read-only validation of ebuilds. E.g. "validate QA", "lint", "pkgcheck", "audit ebuild" | inline, or `qa-checker` for a wide audit | `references/qa.md` |
 | `clean`  | Overlay-wide maintenance: prune old versions, regenerate Manifests in batch, create missing metadata.xml, news items (GLEP 42), `profiles/updates`, `package.mask`. E.g. "clean the overlay", "remove old versions", "fix overlay health", "create news", "record pkgmove" | inline | `references/clean.md` |
 | `bootstrap` | Create a new overlay from scratch (`profiles/repo_name`, `profiles/categories`, `metadata/layout.conf`). E.g. "new overlay", "bootstrap overlay", "init repository" | inline | `references/bootstrap.md` |
+| `compat` | Add a new implementation target (e.g. `python3_15`) to `PYTHON_COMPAT` across a set of packages, checking each dependency supports it first. E.g. "add python 3.15 to the overlay", "python3_15 for dev-python/*" | inline; read-only checks may fan out | `references/compat.md` |
 
 ### Disambiguation rules
 
@@ -96,8 +100,11 @@ When two intents could apply, **ask the user before proceeding**. The common cas
   after that check.
 - **"fix overlay"** → could be `clean` (batch maintenance) OR `qa` (read-only
   audit). Ask whether the user wants a report only (`qa`) or fixes applied (`clean`).
+- **"add python 3.15 to foo"** → one package and nothing else → `edit` is fine;
+  several packages, a category or the whole overlay → `compat`, which checks
+  dependencies before editing.
 - **Empty or generic input** ("help with an ebuild", "work on the overlay") → ask
-  which of the six operations they mean.
+  which of the seven operations they mean.
 
 Never invent a missing argument: when the intent is clear but a parameter is
 absent (`<category/package>`, `<version>`, a description of the change), ask for
@@ -114,9 +121,10 @@ file with the `Read` tool:
 - `${CLAUDE_PLUGIN_ROOT}/skills/bentoo/references/qa.md`
 - `${CLAUDE_PLUGIN_ROOT}/skills/bentoo/references/clean.md`
 - `${CLAUDE_PLUGIN_ROOT}/skills/bentoo/references/bootstrap.md`
+- `${CLAUDE_PLUGIN_ROOT}/skills/bentoo/references/compat.md`
 
 The reference carries the procedure, the required arguments, and the checks
-specific to that intent. For `create`, `bump` and `edit`, also read
+specific to that intent. For `create`, `bump`, `edit` and `compat`, also read
 `${CLAUDE_PLUGIN_ROOT}/references/gotchas.md` once per session — the critical
 Gentoo gotchas every ebuild write must respect.
 
