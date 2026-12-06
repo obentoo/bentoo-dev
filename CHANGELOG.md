@@ -39,6 +39,17 @@ remained.
   `~cat/pkg-${PV}` / `=cat/pkg-${PV}*` partner is missing at that version (one
   of a coupled pair bumped alone); an `|| ( … )` group needs one alternative.
 - **`pkgcheck_watch` userConfig** (default `false`).
+- `scripts/python-compat.sh`: prints `PYTHON_COMPAT` with brace ranges and
+  lists expanded (`python3_{12..15}`, `pypy3_{11..12}`, `python3_{14..15}{t,}`)
+  without executing the ebuild; `--missing <impl> [--latest]` is the `compat`
+  candidate search. On the bentoo tree `grep -L python3_15` returns 121 ebuilds,
+  the helper 25.
+- CI: a `bats` job in `validate.yml` (bats/jq/git installed only when missing),
+  verified locally with `act -j bats` (118 tests). The workflow now declares
+  `permissions: contents: read`, `persist-credentials: false` and
+  `timeout-minutes` on both jobs.
+- README install line: `/plugin install bentoo-dev --marketplace obentoo/bentoo-dev`
+  (plus the two-step form for older Claude Code).
 - Ten agnostic gotchas (#12–#21): stale CRATES/vendor tarballs, eclass
   `*_src_prepare`, pkgcheck writes md5-cache, egencache on a checkout, explicit
   `pkgdev manifest` targets, unprivileged PATH and uid 1000 gpkgs, compile-depth
@@ -68,6 +79,12 @@ remained.
   `verify-distfile.sh`.
 
 ### Changed (0.5.0)
+
+- **`bin/` is gone; its three wrappers moved to `scripts/`**
+  (`gentoo-ebuild-lint`, `gentoo-overlay-detect`, `gentoo-overlay-cache`), run as
+  `${CLAUDE_PLUGIN_ROOT}/scripts/<name>`. claude.ai refuses a plugin with a
+  `bin/` folder, which made `claude plugin validate . --strict` (and so CI)
+  fail. They are no longer on the Bash tool's PATH.
 
 - **`plugin.json` ships no personal maintainer defaults**: `maintainer_email`
   and `maintainer_name` are empty. With no email, `render-template.sh` writes

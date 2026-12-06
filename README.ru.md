@@ -23,7 +23,6 @@
 | Хуки `SessionStart` / `CwdChanged`                          | v2.1.83         |
 | JSON-структура `PreToolUse` `permissionDecision: "ask"`     | v2.1.83         |
 | `permissionDecision: "defer"` (только headless-режим `-p`)  | v2.1.89         |
-| Автодобавление `bin/` в PATH                                | v2.1.91         |
 | `hookSpecificOutput.sessionTitle` (UserPromptSubmit)        | v2.1.94         |
 | Фоновые мониторы `monitors/monitors.json`                   | v2.1.105        |
 | `claude plugin tag` (публикация релизов)                    | v2.1.118        |
@@ -35,8 +34,8 @@
 
 Каждая строка выше сверена с
 [CHANGELOG upstream](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
-кроме трёх, у которых нет записи в changelog и которые перенесены без проверки:
-автодобавление `bin/` в PATH (v2.1.91), `displayName` (v2.1.143) и появление
+кроме двух, у которых нет записи в changelog и которые перенесены без проверки:
+`displayName` (v2.1.143) и появление
 `permissionDecision: "ask"` (v2.1.83 — более поздняя запись в v2.1.101 упоминает его
 как уже существующий, так что возможность реальна; не подтверждена лишь версия,
 в которой он появился). У `statusMessage` тоже нет записи в changelog, поэтому он
@@ -107,10 +106,17 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 ### Marketplace
 
-После публикации установите так:
+Установите из marketplace, который хранится в этом репозитории (в один шаг в Claude Code 2.1.275+):
 
 ```bash
-/plugin install bentoo-dev@<marketplace-name>
+/plugin install bentoo-dev --marketplace obentoo/bentoo-dev
+```
+
+В более ранних версиях сначала добавьте marketplace:
+
+```bash
+/plugin marketplace add obentoo/bentoo-dev
+/plugin install bentoo-dev@bentoo-dev
 ```
 
 ### Пользовательские параметры
@@ -171,6 +177,7 @@ bentoo-dev/
 │   ├── egencache-checkout.sh       # md5-cache for given packages only
 │   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
 │   ├── verify-distfile.sh          # GET + hash every SRC_URI
+│   ├── python-compat.sh            # PYTHON_COMPAT with brace ranges expanded
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -179,12 +186,11 @@ bentoo-dev/
 │   ├── monitor-elog.sh
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
+│   ├── gentoo-ebuild-lint          # wrappers (bin/ until 0.5.0):
+│   ├── gentoo-overlay-detect       #   run as ${CLAUDE_PLUGIN_ROOT}/scripts/<name>
+│   ├── gentoo-overlay-cache
 │   └── plugin-data-dir.sh
 ├── tests/                          # bats: hooks, i18n, every helper script, evals
-├── bin/                            # PATH-exposed wrappers
-│   ├── gentoo-overlay-detect
-│   ├── gentoo-overlay-cache
-│   └── gentoo-ebuild-lint
 ├── references/                     # progressive-disclosure docs
 │   ├── gotchas.md                  # preloaded via skills/gotchas
 │   ├── eclass-guide.md
@@ -446,7 +452,7 @@ marketplace.
 2. Добавляйте новые шаблоны в `assets/templates/`.
 3. Обновляйте `evals/evals.json` и `evals/trigger-queries.json` при добавлении нового скилла или изменении триггеров.
 4. Повышайте `version` в `.claude-plugin/plugin.json` (и в `.claude-plugin/marketplace.json`) и обновляйте `CHANGELOG.md`.
-5. Запускайте локальные проверки: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh bin/*`, `claude plugin validate .`.
+5. Запускайте локальные проверки: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*`, `claude plugin validate .`.
 6. Новое сообщение, которое читает **человек** (запрос разрешения, а не контекст хука), получает ID в **каждом** каталоге в `scripts/lib/i18n.sh`; иначе `bats tests/i18n.bats` завершится с ошибкой. Изменяя `README.md`, обновите переводы (`README.<lang>.md`) или укажите в PR, что они отстают.
 
 ---

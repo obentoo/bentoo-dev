@@ -23,7 +23,6 @@ Un plugin de Claude Code para desarrollar y mantener **ebuilds y overlays de Gen
 | Hooks `SessionStart` / `CwdChanged`                         | v2.1.83         |
 | Forma JSON de `PreToolUse` `permissionDecision: "ask"`      | v2.1.83         |
 | `permissionDecision: "defer"` (solo headless con `-p`)      | v2.1.89         |
-| PATH automático de `bin/`                                   | v2.1.91         |
 | `hookSpecificOutput.sessionTitle` (UserPromptSubmit)        | v2.1.94         |
 | Monitores en segundo plano de `monitors/monitors.json`      | v2.1.105        |
 | `claude plugin tag` (publicación de versiones)              | v2.1.118        |
@@ -35,8 +34,8 @@ Un plugin de Claude Code para desarrollar y mantener **ebuilds y overlays de Gen
 
 Cada fila de arriba se comprobó contra el
 [CHANGELOG upstream](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
-salvo tres que no tienen entrada en el changelog y se mantienen sin verificar:
-PATH automático de `bin/` (v2.1.91), `displayName` (v2.1.143) y la introducción de
+salvo dos que no tienen entrada en el changelog y se mantienen sin verificar:
+`displayName` (v2.1.143) y la introducción de
 `permissionDecision: "ask"` (v2.1.83 — una entrada posterior, en v2.1.101, la menciona
 como ya existente, así que la funcionalidad es real; solo la versión que la introdujo
 está sin confirmar). `statusMessage` tampoco tiene entrada en el changelog, por lo que
@@ -107,10 +106,17 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 ### Marketplace
 
-Cuando se publique, instálelo con:
+Instálelo desde el marketplace que contiene este repositorio (un paso en Claude Code 2.1.275+):
 
 ```bash
-/plugin install bentoo-dev@<marketplace-name>
+/plugin install bentoo-dev --marketplace obentoo/bentoo-dev
+```
+
+En versiones anteriores, añada primero el marketplace:
+
+```bash
+/plugin marketplace add obentoo/bentoo-dev
+/plugin install bentoo-dev@bentoo-dev
 ```
 
 ### Configurar los valores de usuario
@@ -171,6 +177,7 @@ bentoo-dev/
 │   ├── egencache-checkout.sh       # md5-cache for given packages only
 │   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
 │   ├── verify-distfile.sh          # GET + hash every SRC_URI
+│   ├── python-compat.sh            # PYTHON_COMPAT with brace ranges expanded
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -179,12 +186,11 @@ bentoo-dev/
 │   ├── monitor-elog.sh
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
+│   ├── gentoo-ebuild-lint          # wrappers (bin/ until 0.5.0):
+│   ├── gentoo-overlay-detect       #   run as ${CLAUDE_PLUGIN_ROOT}/scripts/<name>
+│   ├── gentoo-overlay-cache
 │   └── plugin-data-dir.sh
 ├── tests/                          # bats: hooks, i18n, every helper script, evals
-├── bin/                            # PATH-exposed wrappers
-│   ├── gentoo-overlay-detect
-│   ├── gentoo-overlay-cache
-│   └── gentoo-ebuild-lint
 ├── references/                     # progressive-disclosure docs
 │   ├── gotchas.md                  # preloaded via skills/gotchas
 │   ├── eclass-guide.md
@@ -447,7 +453,7 @@ marketplaces.
 2. Añada nuevas plantillas en `assets/templates/`.
 3. Actualice `evals/evals.json` y `evals/trigger-queries.json` siempre que añada una skill nueva o cambie los disparadores.
 4. Incremente `version` en `.claude-plugin/plugin.json` (y en `.claude-plugin/marketplace.json`) y actualice `CHANGELOG.md`.
-5. Ejecute las comprobaciones locales: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh bin/*`, `claude plugin validate .`.
+5. Ejecute las comprobaciones locales: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*`, `claude plugin validate .`.
 6. Un mensaje nuevo que lee una **persona** (un prompt de permiso, no contexto de hook) recibe un ID en **todos** los catálogos de `scripts/lib/i18n.sh`; si no, `bats tests/i18n.bats` falla. Cuando cambie `README.md`, actualice las traducciones (`README.<lang>.md`) o indique en el PR que van con retraso.
 
 ---

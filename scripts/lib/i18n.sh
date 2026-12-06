@@ -4,8 +4,8 @@
 # Scope -- read this before adding an ID. Only text Claude Code shows to the
 # user goes through here. Text the model reads stays English and must NOT be
 # routed through this file: `additionalContext`, a `deny` reason, a Stop /
-# SubagentStop `block` reason, monitor stdout, and the output of `bin/` tools
-# (they run on the Bash tool's PATH, so Claude is the reader). Translating a
+# SubagentStop `block` reason, monitor stdout, and the output of the gentoo-* wrapper scripts
+# (Claude runs them through the Bash tool, so Claude is the reader). Translating a
 # prompt makes the model worse at acting on it and helps no user. The current
 # human-facing set is the PreToolUse `ask` reason, which Claude Code renders in
 # the permission prompt (see the hooks reference, PreToolUse decision control).

@@ -22,7 +22,6 @@
 | `SessionStart` / `CwdChanged` 钩子                          | v2.1.83         |
 | `PreToolUse` `permissionDecision: "ask"` JSON 结构          | v2.1.83         |
 | `permissionDecision: "defer"`（仅限无头模式 `-p`）          | v2.1.89         |
-| `bin/` 自动加入 PATH                                        | v2.1.91         |
 | `hookSpecificOutput.sessionTitle`（UserPromptSubmit）       | v2.1.94         |
 | `monitors/monitors.json` 后台监视器                         | v2.1.105        |
 | `claude plugin tag`（发布版本）                             | v2.1.118        |
@@ -34,8 +33,8 @@
 
 上表每一行都已对照
 [上游 CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)
-核实，只有三项例外：它们没有对应的 changelog 条目，未经核实沿用至今：
-`bin/` 自动加入 PATH（v2.1.91）、`displayName`（v2.1.143），以及
+核实，只有两项例外：它们没有对应的 changelog 条目，未经核实沿用至今：
+`displayName`（v2.1.143），以及
 `permissionDecision: "ask"` 的引入（v2.1.83 — v2.1.101 的后续条目提到它时称其
 已经存在，因此该功能确实存在，只是引入它的版本尚未确认）。`statusMessage`
 同样没有 changelog 条目，因此不标注任何版本，而不是填一个猜测的版本。
@@ -103,10 +102,17 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 ### Marketplace
 
-发布后，可通过以下方式安装：
+从本仓库提供的 marketplace 安装（Claude Code 2.1.275+ 一步完成）：
 
 ```bash
-/plugin install bentoo-dev@<marketplace-name>
+/plugin install bentoo-dev --marketplace obentoo/bentoo-dev
+```
+
+在更早的版本中，先添加 marketplace：
+
+```bash
+/plugin marketplace add obentoo/bentoo-dev
+/plugin install bentoo-dev@bentoo-dev
 ```
 
 ### 配置用户值
@@ -167,6 +173,7 @@ bentoo-dev/
 │   ├── egencache-checkout.sh       # md5-cache for given packages only
 │   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
 │   ├── verify-distfile.sh          # GET + hash every SRC_URI
+│   ├── python-compat.sh            # PYTHON_COMPAT with brace ranges expanded
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -175,12 +182,11 @@ bentoo-dev/
 │   ├── monitor-elog.sh
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
+│   ├── gentoo-ebuild-lint          # wrappers (bin/ until 0.5.0):
+│   ├── gentoo-overlay-detect       #   run as ${CLAUDE_PLUGIN_ROOT}/scripts/<name>
+│   ├── gentoo-overlay-cache
 │   └── plugin-data-dir.sh
 ├── tests/                          # bats: hooks, i18n, every helper script, evals
-├── bin/                            # PATH-exposed wrappers
-│   ├── gentoo-overlay-detect
-│   ├── gentoo-overlay-cache
-│   └── gentoo-ebuild-lint
 ├── references/                     # progressive-disclosure docs
 │   ├── gotchas.md                  # preloaded via skills/gotchas
 │   ├── eclass-guide.md
@@ -427,7 +433,7 @@ marketplace。
 2. 在 `assets/templates/` 下添加新模板。
 3. 每当添加新技能或修改触发词时，更新 `evals/evals.json` 和 `evals/trigger-queries.json`。
 4. 提升 `.claude-plugin/plugin.json`（以及 `.claude-plugin/marketplace.json`）中的 `version`，并更新 `CHANGELOG.md`。
-5. 运行本地检查：`bats tests/`、`shellcheck scripts/*.sh scripts/lib/*.sh bin/*`、`claude plugin validate .`。
+5. 运行本地检查：`bats tests/`、`shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*`、`claude plugin validate .`。
 6. 新增一条由**人**阅读的消息（权限提示，而不是钩子上下文）时，须在 `scripts/lib/i18n.sh` 的**每一个**目录中为它添加 ID；否则 `bats tests/i18n.bats` 会失败。修改 `README.md` 时，请同步更新译文（`README.<lang>.md`），或在 PR 中说明译文尚未跟上。
 
 ---

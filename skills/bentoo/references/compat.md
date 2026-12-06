@@ -27,15 +27,18 @@ supports it already, then add it bottom-up, proving each step resolves.
 
 ## Step 1 — Enumerate candidates (read-only)
 
-From the overlay root, list the latest non-live ebuild of each package in scope
-whose `PYTHON_COMPAT` lacks the target:
+List the latest non-live ebuild of each package in scope whose `PYTHON_COMPAT`
+lacks the target:
 
 ```
-grep -l '^PYTHON_COMPAT=' <scope>/*/*.ebuild | xargs grep -L '<target>'
+${CLAUDE_PLUGIN_ROOT}/scripts/python-compat.sh --latest --missing <target> <overlay-root or ebuilds/dirs>
 ```
 
-`PYTHON_COMPAT` ranges are bash brace expansions (`python3_{12..14}`): expand
-them before deciding a target is absent. Skip packages whose `::gentoo`
+It expands brace ranges and lists (`python3_{12..15}`, `pypy3_{11..12}`,
+`python3_{14..15}{t,}`) without executing the ebuild. Do not use `grep -L
+<target>` instead: every `python3_{12..15}` ebuild is a false candidate for it
+(on one real overlay, 121 hits against 25 real candidates). Without `--missing`
+it prints each ebuild's expanded list. Skip packages whose `::gentoo`
 counterpart is newer — a version bump may be the better fix. Report the count.
 
 ## Step 2 — Check each candidate's dependencies (read-only, fan out)

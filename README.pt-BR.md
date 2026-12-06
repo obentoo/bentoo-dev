@@ -23,7 +23,6 @@ Um plugin do Claude Code para desenvolver e manter **ebuilds e overlays do Gento
 | Hooks `SessionStart` / `CwdChanged`                         | v2.1.83         |
 | Formato JSON `PreToolUse` `permissionDecision: "ask"`       | v2.1.83         |
 | `permissionDecision: "defer"` (somente headless `-p`)       | v2.1.89         |
-| `bin/` auto-PATH                                            | v2.1.91         |
 | `hookSpecificOutput.sessionTitle` (UserPromptSubmit)        | v2.1.94         |
 | Monitores em segundo plano `monitors/monitors.json`         | v2.1.105        |
 | `claude plugin tag` (publicação de releases)                | v2.1.118        |
@@ -35,8 +34,8 @@ Um plugin do Claude Code para desenvolver e manter **ebuilds e overlays do Gento
 
 Cada linha acima foi conferida no
 [CHANGELOG upstream](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
-exceto três que não têm entrada no changelog e foram mantidas sem verificação:
-`bin/` auto-PATH (v2.1.91), `displayName` (v2.1.143) e a introdução de
+exceto duas que não têm entrada no changelog e foram mantidas sem verificação:
+`displayName` (v2.1.143) e a introdução de
 `permissionDecision: "ask"` (v2.1.83 — uma entrada posterior, na v2.1.101, se refere a ele
 como já existente, então o recurso é real; só a versão que o introduziu não está
 confirmada). `statusMessage` também não tem entrada no changelog e, por isso,
@@ -107,10 +106,17 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 ### Marketplace
 
-Quando publicado, instale com:
+Instale pelo marketplace que este repositório contém (um passo no Claude Code 2.1.275+):
 
 ```bash
-/plugin install bentoo-dev@<marketplace-name>
+/plugin install bentoo-dev --marketplace obentoo/bentoo-dev
+```
+
+Em versões anteriores, adicione o marketplace antes:
+
+```bash
+/plugin marketplace add obentoo/bentoo-dev
+/plugin install bentoo-dev@bentoo-dev
 ```
 
 ### Configurar os valores do usuário
@@ -171,6 +177,7 @@ bentoo-dev/
 │   ├── egencache-checkout.sh       # md5-cache for given packages only
 │   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
 │   ├── verify-distfile.sh          # GET + hash every SRC_URI
+│   ├── python-compat.sh            # PYTHON_COMPAT with brace ranges expanded
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -179,12 +186,11 @@ bentoo-dev/
 │   ├── monitor-elog.sh
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
+│   ├── gentoo-ebuild-lint          # wrappers (bin/ until 0.5.0):
+│   ├── gentoo-overlay-detect       #   run as ${CLAUDE_PLUGIN_ROOT}/scripts/<name>
+│   ├── gentoo-overlay-cache
 │   └── plugin-data-dir.sh
 ├── tests/                          # bats: hooks, i18n, every helper script, evals
-├── bin/                            # PATH-exposed wrappers
-│   ├── gentoo-overlay-detect
-│   ├── gentoo-overlay-cache
-│   └── gentoo-ebuild-lint
 ├── references/                     # progressive-disclosure docs
 │   ├── gotchas.md                  # preloaded via skills/gotchas
 │   ├── eclass-guide.md
@@ -447,7 +453,7 @@ marketplaces.
 2. Adicione novos templates em `assets/templates/`.
 3. Atualize `evals/evals.json` e `evals/trigger-queries.json` sempre que adicionar uma skill nova ou mudar gatilhos.
 4. Faça bump de `version` em `.claude-plugin/plugin.json` (e em `.claude-plugin/marketplace.json`) e atualize o `CHANGELOG.md`.
-5. Rode as barreiras locais: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh bin/*`, `claude plugin validate .`.
+5. Rode as barreiras locais: `bats tests/`, `shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*`, `claude plugin validate .`.
 6. Uma mensagem nova que um **humano** lê (um prompt de permissão, não contexto de hook) ganha um ID em **todos** os catálogos de `scripts/lib/i18n.sh`; do contrário, `bats tests/i18n.bats` falha. Ao alterar o `README.md`, atualize as traduções (`README.<lang>.md`) ou diga no PR que elas estão defasadas.
 
 ---
