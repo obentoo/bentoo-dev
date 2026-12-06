@@ -13,7 +13,8 @@ Common mistakes with concrete before/after examples. Each entry explains WHY it 
 
 ## 1. eapply_user in src_prepare
 
-**Rule**: If you override `src_prepare()`, you MUST call `default` or explicitly call `eapply_user`.
+**Rule**: If you override `src_prepare()`, you MUST call `default`, `eapply_user`,
+or the inherited eclass's own `<eclass>_src_prepare` (see gotcha #13).
 
 **Why it matters**: Without it, user patches from `/etc/portage/patches/` are silently ignored. The user gets no error — their patches just don't apply. This is a QA violation and breaks a core Portage feature.
 
@@ -83,7 +84,7 @@ KEYWORDS=""
 # (no KEYWORDS line at all)
 ```
 
-**Standard dual live/snapshot pattern** (from vulkan-headers in this overlay):
+**Standard dual live/snapshot pattern** (real-world example: vulkan-headers):
 ```bash
 if [[ ${PV} == *9999* ]]; then
     EGIT_REPO_URI="https://github.com/KhronosGroup/${MY_PN}.git"
@@ -119,7 +120,7 @@ S="${WORKDIR}/${MY_P}"
 S="${WORKDIR}"          # deb extracts in-place, no subdirectory
 ```
 
-**Real example** (docker-buildx in this overlay):
+**Real example** (docker-buildx):
 ```bash
 # Upstream tarball extracts to buildx-0.33.0, not docker-buildx-0.33.0
 S=${WORKDIR}/${P#docker-}   # strips "docker-" prefix
@@ -140,14 +141,14 @@ SRC_URI="https://github.com/foo/bar/archive/${COMMIT}.tar.gz"
 # RIGHT — rename to package-version.tar.gz
 SRC_URI="https://github.com/foo/bar/archive/${COMMIT}.tar.gz -> ${P}.tar.gz"
 
-# RIGHT — per-arch rename (from cursor ebuild in this overlay)
+# RIGHT — per-arch rename (a proprietary Electron editor shipped as .deb)
 SRC_URI="
     amd64? (
-        https://downloads.cursor.com/production/${BUILD_ID}/linux/x64/deb/amd64/deb/cursor_${PV}_amd64.deb
+        https://downloads.example.com/production/${BUILD_ID}/linux/x64/deb/amd64/deb/fooeditor_${PV}_amd64.deb
             -> ${P}-amd64.deb
     )
     arm64? (
-        https://downloads.cursor.com/production/${BUILD_ID}/linux/arm64/deb/arm64/deb/cursor_${PV}_arm64.deb
+        https://downloads.example.com/production/${BUILD_ID}/linux/arm64/deb/arm64/deb/fooeditor_${PV}_arm64.deb
             -> ${P}-arm64.deb
     )
 "
@@ -162,16 +163,16 @@ SRC_URI="
 **Why it matters**: Without `QA_PREBUILT`, Portage will fail QA checks on pre-built binaries (missing soname, wrong RPATH, etc.). Without `RESTRICT="strip"`, Portage will strip debug symbols from the binary, potentially breaking it. Without `RESTRICT="mirror"`, the binary may be mirrored to Gentoo mirrors (which is not allowed for proprietary binaries).
 
 ```bash
-# For a package installing everything as prebuilt (e.g., cursor, kiro):
+# For a package installing everything as prebuilt (e.g., fooeditor, bareditor):
 QA_PREBUILT="*"
 RESTRICT="bindist mirror strip"
 
-# For a package with only specific prebuilt files (e.g., kiro ebuild in this overlay):
+# For a package with only specific prebuilt files (e.g., the bareditor ebuild):
 QA_PREBUILT="
-    opt/kiro/kiro
-    opt/kiro/chrome_crashpad_handler
-    opt/kiro/chrome-sandbox
-    opt/kiro/lib*.so*
+    opt/bareditor/bareditor
+    opt/bareditor/chrome_crashpad_handler
+    opt/bareditor/chrome-sandbox
+    opt/bareditor/lib*.so*
 "
 RESTRICT="mirror strip bindist"
 ```
@@ -219,16 +220,17 @@ EAPI=8
 
 ```
 # CORRECT thin Manifest — only DIST entries:
-DIST cursor-3.0.9-amd64.deb 123456789 BLAKE2B abc123... SHA512 def456...
-DIST cursor-3.0.9-arm64.deb 98765432 BLAKE2B 789abc... SHA512 012def...
+DIST fooeditor-3.0.9-amd64.deb 123456789 BLAKE2B abc123... SHA512 def456...
+DIST fooeditor-3.0.9-arm64.deb 98765432 BLAKE2B 789abc... SHA512 012def...
 
 # WRONG — full Manifest with EBUILD entries:
-EBUILD cursor-3.0.9.ebuild 4567 BLAKE2B ...
-DIST cursor-3.0.9-amd64.deb 123456789 BLAKE2B ...
+EBUILD fooeditor-3.0.9.ebuild 4567 BLAKE2B ...
+DIST fooeditor-3.0.9-amd64.deb 123456789 BLAKE2B ...
 AUX fix.patch 890 BLAKE2B ...
 ```
 
-Update Manifest with: `ebuild foo.ebuild manifest` or `pkgdev manifest`.
+Update the Manifest with an explicit target, from the overlay root:
+`pkgdev manifest <cat/pkg>` (or `ebuild <path>.ebuild manifest`). See gotcha #16.
 
 **Check overlay config**: `metadata/layout.conf` should contain `thin-manifests = true` for git overlays.
 
@@ -331,3 +333,162 @@ stabilize-allarches element here. -->
 
 This one only surfaces at install time, which is exactly what the plugin's
 `portage-elog` monitor watches for. `pkgcheck` does not catch it.
+
+---
+
+## 12. A bump must regenerate CRATES / Go vendor tarballs
+
+**Rule**: Bumping a Rust or Go package is not "change PV, refresh the Manifest".
+`CRATES` (and `GIT_CRATES`) must be regenerated against the **new** `Cargo.lock`;
+a Go ebuild that ships a vendor/deps tarball needs a new one whenever `go.sum`
+changed.
+
+**Why it matters**: Cargo and Go build offline in Portage. A `CRATES` list copied
+from the previous version fails in `src_compile` with `no matching package named
+'<crate>' found` or `failed to select a version for the requirement`, one crate
+at a time. A byte-identical lock between two versions only proves the source did
+not change — never that the ebuild ever matched it, so a stale list survives
+bump after bump.
+
+```bash
+# Unpack the NEW source, then let pycargoebuild rewrite CRATES in place.
+# It needs the extracted source directory, not the tarball.
+pycargoebuild -i foo-1.2.ebuild /path/to/foo-1.2
+```
+
+`scripts/refresh-crates.sh <ebuild>` does the unpack, the Cargo.lock-vs-CRATES
+diff, the pycargoebuild call, and flags a Go ebuild whose `go.sum` changed.
+
+---
+
+## 13. `<eclass>_src_prepare` already calls `eapply_user`
+
+**Rule**: When an ebuild calls `cmake_src_prepare`, `distutils-r1_src_prepare`,
+`xdg_src_prepare` and the like inside its `src_prepare()`, that call already
+applies `PATCHES` and runs `eapply_user`. Do not "fix" it by replacing it with
+`default`.
+
+**Why it matters**: `default` runs only the base-PMS phase. Replacing
+`cmake_src_prepare` with `default` drops the eclass's own preparation (CMake
+policy fixes, build-dir setup) — the replacement is the bug, not the fix.
+
+```bash
+# RIGHT — the eclass phase handles PATCHES + eapply_user
+src_prepare() {
+    sed -i -e '/-Werror/d' CMakeLists.txt || die
+    cmake_src_prepare
+}
+```
+
+---
+
+## 14. `pkgcheck scan` writes md5-cache in a writable checkout
+
+**Rule**: Run `pkgcheck scan` only in a checkout you own (your worktree), or in a
+copy. Afterwards check `git status --short metadata/md5-cache/`.
+
+**Why it matters**: pkgcheck regenerates `metadata/md5-cache` entries for the
+tree it scans. In a checkout another session is committing from, those
+rewritten cache files end up in someone else's commit. The plugin's
+`pkgcheck-watch` monitor therefore scans a private mirror, never in place.
+
+---
+
+## 15. `egencache` needs `--repositories-configuration` pointing at the checkout
+
+**Rule**: To regenerate md5-cache in a git checkout, pass a complete repos.conf
+whose `location` for the overlay is the checkout, and limit it to the packages
+you changed:
+
+```bash
+${CLAUDE_PLUGIN_ROOT}/scripts/egencache-checkout.sh <overlay-path> <cat/pkg>...
+```
+
+**Why it matters**: The overlay registered in `/etc/portage/repos.conf` usually
+points at the synced copy (e.g. `/var/db/repos/<name>`), not your checkout.
+`PORTAGE_CONFIGROOT` and `PORTAGE_REPOSITORIES` are ignored by `egencache`; only
+`--repositories-configuration` works, and it must include the master
+(`gentoo`), or egencache deletes cache entries and still exits 0. Even with a
+package filter it can rewrite unrelated entries (reordered `_eclasses_`), so
+review `git status` and revert what is out of scope.
+
+---
+
+## 16. `pkgdev manifest` always gets an explicit target
+
+**Rule**: `cd <overlay> && pkgdev manifest <cat/pkg>`, never a bare
+`pkgdev manifest`.
+
+**Why it matters**: With no target, pkgdev works on everything under the current
+directory — at the overlay root that rewrites (and fetches for) every Manifest
+in the tree. It also refuses to run outside a repository (`not in ebuild repo`),
+so the `cd` is part of the command.
+
+---
+
+## 17. Unprivileged builds: PATH is ignored, and a non-root gpkg records uid 1000
+
+**Rule**: To change `PATH` (or any environment) for an unprivileged
+`ebuild … <phase>` run, put it in `$PORTAGE_CONFIGROOT/etc/portage/bashrc` of a
+private config root; and always `ebuild … clean <phase>`.
+
+**Why it matters**: `PATH=… ebuild …` and `PREROOTPATH` do not reach the ebuild
+environment, and without `clean` Portage resumes the saved `temp/environment`,
+so neither the new PATH nor an edited ebuild is re-read — "it failed again" is
+then the environment, not your fix. A binary package built without root records
+the building user's uid/gid (typically 1000) on every file; never publish such a
+gpkg to a binhost others install from. `scripts/prove-build.sh` sets the private
+config root up for you.
+
+---
+
+## 18. A compile-depth proof never reaches `src_install`
+
+**Rule**: Report what a build proof actually ran: "compiled" is not "installs".
+
+**Why it matters**: `ebuild … compile` stops before `src_install`, where
+`dobin`/`doins` paths, `QA_PREBUILT`, file collisions and pre-stripped-binary QA
+fail. A PASS at compile depth says nothing about those. Prove installs with
+`--until=install` (still not merged), and say "STOPPED AT <phase> — not
+merged" rather than "works".
+
+---
+
+## 19. Packages pinned to each other by `${PV}` are bumped together
+
+**Rule**: When an ebuild depends on `~cat/b-${PV}` or `=cat/b-${PV}*` (a
+library and its bindings, a `-bin` and its data package, mesa and mesa_clc),
+bump the pair in the same change.
+
+**Why it matters**: Bumping only one side makes the new version uninstallable —
+the dependency names a version that does not exist. `quick-lint.sh` warns when
+the overlay lacks the pinned partner at that version.
+
+---
+
+## 20. A new Python target needs every dependency to support it
+
+**Rule**: Before adding `python3_NN` to `PYTHON_COMPAT`, check that each
+`${PYTHON_USEDEP}` / `$(python_gen_cond_dep …)` dependency already supports it,
+in the overlay or in `::gentoo`. Work through the set bottom-up.
+
+**Why it matters**: The ebuild becomes unresolvable for anyone enabling the new
+target (`python_targets_python3_NN` USE dependencies cannot be satisfied), and
+pkgcheck reports it only with the right profiles. The `compat` intent of the
+`bentoo` skill walks this check with `scripts/pretend-resolve.sh`.
+
+---
+
+## 21. Prove a distfile with GET + hash, never HEAD
+
+**Rule**: To show a `SRC_URI` works, download it and compare size and hash with
+the Manifest:
+
+```bash
+${CLAUDE_PLUGIN_ROOT}/scripts/verify-distfile.sh <ebuild>
+```
+
+**Why it matters**: `curl -I` can return 200 from a CDN edge or a geo-redirect
+while the actual GET returns 404 from a mirror without the file, or a stale /
+truncated copy with a different hash. Only the downloaded bytes prove the URI.
+

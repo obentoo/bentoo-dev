@@ -131,6 +131,7 @@ an "unknown eclass/category", check the master repos before flagging it.
 | https://www.gentoo.org/glep/glep-0042.html | GLEP 42 — News mechanism. |
 | https://www.gentoo.org/glep/glep-0074.html | GLEP 74 — Full-tree verification (Manifest). |
 | https://www.gentoo.org/glep/glep-0075.html | GLEP 75 — Split distfile mirror structure. |
+| https://www.gentoo.org/glep/glep-0084.html | GLEP 84 — Standard format for package.mask files. |
 
 ## 13. Policy and project governance
 
@@ -146,7 +147,7 @@ an "unknown eclass/category", check the master repos before flagging it.
 
 ## How to use this index from a sub-agent
 
-1. Try the embedded reference first (`gotchas.md` for the 11 critical rules; topical references for deeper material).
+1. Try the embedded reference first (`gotchas.md` for the 21 critical rules; topical references for deeper material).
 2. Fall back to this index when you need normative wording, less common eclass behaviour, or a policy citation.
 3. Prefer the **devmanual URL** when both wiki and devmanual cover the topic — devmanual is normative.
 4. Do not paste large excerpts back into ebuilds — link the URL in a code comment only when the rationale is genuinely non-obvious.

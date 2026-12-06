@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Wrapper around scripts/quick-lint.sh, run as ${CLAUDE_PLUGIN_ROOT}/scripts/gentoo-ebuild-lint.
+# (It lived in bin/ until 0.5.0; claude.ai refuses plugins with a bin/ dir.)
+#
+# Usage: gentoo-ebuild-lint [--json] <ebuild> [<ebuild> ...]
+#   --json  machine-readable batch report (requires jq)
+# Always exits 0; the findings are the output.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec bash "$SCRIPT_DIR/quick-lint.sh" "$@"

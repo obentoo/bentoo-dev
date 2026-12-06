@@ -5,11 +5,17 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   plugin-validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -40,10 +46,38 @@ jobs:
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
           shellcheck --version
-          shellcheck scripts/*.sh scripts/lib/*.sh bin/*
+          shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*
 
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code
 
       - name: Validate plugin manifest
         run: claude plugin validate . --strict
+
+  # The behavioural suite: every hook and helper script against fixtures and
+  # stubs (no network, no root, no Portage needed). Mirrors `bats tests/` run
+  # locally before a push.
+  bats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      # Install only what is missing, like the ShellCheck step above: the
+      # hosted image ships jq and git, and `act`'s image may lack bats.
+      - name: Install test dependencies when missing
+        run: |
+          missing=()
+          command -v bats >/dev/null 2>&1 || missing+=(bats)
+          command -v jq >/dev/null 2>&1 || missing+=(jq)
+          command -v git >/dev/null 2>&1 || missing+=(git)
+          if (( ${#missing[@]} > 0 )); then
+            sudo apt-get update -qq -o Acquire::Retries=3 || true
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+          bats --version
+
+      - name: Run bats tests
+        run: bats tests/

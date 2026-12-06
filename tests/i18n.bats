@@ -105,14 +105,14 @@ placeholders() {
     [ "$output" = "en" ]
     LANG=zh_TW.UTF-8 run i18n_lang
     [ "$output" = "en" ]
-    LANG=de_DE.UTF-8 run i18n_msg rm.ask.recursive
-    [ "$output" = "${I18N_en[rm.ask.recursive]}" ]
+    LANG=de_DE.UTF-8 run i18n_msg rm.ask.glob
+    [ "$output" = "${I18N_en[rm.ask.glob]}" ]
 }
 
 @test "an ID missing from a catalog falls back to English, an unknown ID to itself" {
-    unset 'I18N_ru[rm.ask.recursive]'
-    LANG=ru_RU.UTF-8 run i18n_msg rm.ask.recursive
-    [ "$output" = "${I18N_en[rm.ask.recursive]}" ]
+    unset 'I18N_ru[rm.ask.glob]'
+    LANG=ru_RU.UTF-8 run i18n_msg rm.ask.glob
+    [ "$output" = "${I18N_en[rm.ask.glob]}" ]
     LANG=ru_RU.UTF-8 run i18n_msg no.such.id
     [ "$output" = "no.such.id" ]
 }
@@ -122,31 +122,27 @@ placeholders() {
     for lang in "${I18N_LANGS[@]}"; do
         local want="${lang}"
         [ "$lang" = en ] && want=en_US
-        LANG="${want}.UTF-8" run i18n_msg rm.ask.orphan_dist \
-            target="/o/cat/pkg/pkg-1.0.ebuild" manifest="/o/cat/pkg/Manifest"
+        LANG="${want}.UTF-8" run i18n_msg rm.ask.last_ebuild pkg="cat/pkg"
         [ "$status" -eq 0 ]
-        [[ "$output" == *"/o/cat/pkg/pkg-1.0.ebuild"* ]] || { echo "$lang: target missing: $output"; return 1; }
-        [[ "$output" == *"/o/cat/pkg/Manifest"* ]]       || { echo "$lang: manifest missing: $output"; return 1; }
-        [[ "$output" != *"{"* ]]                          || { echo "$lang: placeholder left: $output"; return 1; }
+        [[ "$output" == *"cat/pkg"* ]] || { echo "$lang: pkg missing: $output"; return 1; }
+        [[ "$output" != *"{"* ]]        || { echo "$lang: placeholder left: $output"; return 1; }
+        LANG="${want}.UTF-8" run i18n_msg rm.ask.recursive path="/o/cat/pkg"
+        [[ "$output" == *"/o/cat/pkg"* && "$output" != *"{"* ]] || { echo "$lang: $output"; return 1; }
     done
 }
 
 @test "a value containing & or a slash is inserted literally" {
-    LANG=en_US.UTF-8 run i18n_msg rm.ask.orphan_dist target='a&b/c d' manifest='M'
-    [ "$output" = "a&b/c d removal would orphan DIST entries in M — confirm rm + manifest regenerate" ]
+    LANG=en_US.UTF-8 run i18n_msg rm.ask.glob dir='a&b/c d'
+    [ "$output" = "globbed rm of ebuilds in a&b/c d — confirm it will not empty a package directory" ]
 }
 
-# --- safety-rm-check.sh: ask is localized, deny stays English ---------------
+# --- safety-rm-check.sh: ask reasons are localized ---------------------------
 
-# The fixture lives outside BATS_TEST_TMPDIR on purpose: that path contains
-# "bats-run-", and safety-rm-check.sh's recursive-rm heuristic
-# (`-[a-zA-Z]*[rR]` anywhere in the command) matches any "-r" in a path, which
-# would add an unrelated `ask` reason to every case. mktemp's suffix is
-# alphanumeric, so this path has no dash.
 make_pkg() {
     FIXTURE=$(mktemp -d /tmp/bentoodevi18n.XXXXXX)
+    mkdir -p "$FIXTURE/metadata" "$FIXTURE/cat/pkg"
+    echo "masters = gentoo" > "$FIXTURE/metadata/layout.conf"
     PKG="$FIXTURE/cat/pkg"
-    mkdir -p "$PKG"
     : > "$PKG/pkg-1.0.ebuild"
 }
 
@@ -160,50 +156,42 @@ rm_payload() {
     jq -n --arg c "$1" '{hook_event_name:"PreToolUse", tool_input:{command:$c}}'
 }
 
-@test "safety-rm-check: ask reason follows the locale" {
+@test "safety-rm-check: last-ebuild ask reason follows the locale" {
     command -v jq >/dev/null || skip "jq not installed"
     make_pkg
-    : > "$PKG/pkg-2.0.ebuild"
-    echo "DIST pkg-1.0.tar.gz 1 BLAKE2B x SHA512 y" > "$PKG/Manifest"
-
     run env LANG=pt_BR.UTF-8 bash "$ROOT/scripts/safety-rm-check.sh" \
         < <(rm_payload "rm $PKG/pkg-1.0.ebuild")
     [ "$status" -eq 0 ]
     [ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$output")" = "ask" ]
     reason=$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")
-    want="${I18N_pt_BR[rm.ask.orphan_dist]}"
-    want="${want//\{target\}/"$PKG/pkg-1.0.ebuild"}"
-    want="${want//\{manifest\}/"$PKG/Manifest"}"
+    want="${I18N_pt_BR[rm.ask.last_ebuild]}"
+    want="${want//\{pkg\}/cat/pkg}"
     [ "$reason" = "$want" ]
 
     run env LANG=C bash "$ROOT/scripts/safety-rm-check.sh" \
         < <(rm_payload "rm $PKG/pkg-1.0.ebuild")
     reason=$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")
-    [[ "$reason" == *"would orphan DIST entries in $PKG/Manifest"* ]]
+    [[ "$reason" == "cat/pkg would be left with no ebuild"* ]]
 }
 
-@test "safety-rm-check: deny reason stays English under any locale" {
+@test "safety-rm-check: never denies, under any locale" {
     command -v jq >/dev/null || skip "jq not installed"
     make_pkg
     run env LANG=ru_RU.UTF-8 LANGUAGE=ru bash "$ROOT/scripts/safety-rm-check.sh" \
         < <(rm_payload "rm $PKG/pkg-1.0.ebuild")
     [ "$status" -eq 0 ]
-    [ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$output")" = "deny" ]
-    reason=$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")
-    [[ "$reason" == *"is the only .ebuild in $PKG"* ]]
+    [ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$output")" = "ask" ]
 }
 
 @test "safety-rm-check: recursive rm prompt is localized" {
     command -v jq >/dev/null || skip "jq not installed"
     make_pkg
-    # Two ebuilds and no Manifest: the glob expands to files that are neither
-    # the last ebuild (deny) nor tied to a DIST entry, leaving only the
-    # recursive-rm reason.
-    : > "$PKG/pkg-2.0.ebuild"
     run env LANG=zh_CN.UTF-8 bash "$ROOT/scripts/safety-rm-check.sh" \
-        < <(rm_payload "rm -r $PKG/*.ebuild")
+        < <(rm_payload "rm -r $PKG")
     [ "$status" -eq 0 ]
     [ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$output")" = "ask" ]
     reason=$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")
-    [ "$reason" = "${I18N_zh_CN[rm.ask.recursive]}" ]
+    want="${I18N_zh_CN[rm.ask.recursive]}"
+    want="${want//\{path\}/"$PKG"}"
+    [ "$reason" = "$want" ]
 }

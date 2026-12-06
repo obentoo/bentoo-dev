@@ -1,14 +1,14 @@
 # Security Policy
 
 bentoo-dev is a Claude Code plugin. Once installed, its hooks, monitors and
-`bin/` helpers run as the user on that user's machine, and its sub-agents act
+helper scripts run as the user on that user's machine, and its sub-agents act
 with the tools the plugin grants them. This policy covers that code.
 
 ## Scope
 
 **In scope — report it here:**
 
-- A hook, monitor, script or `bin/` helper that runs attacker-controlled input
+- A hook, monitor, or script that runs attacker-controlled input
   as code — for example a crafted ebuild, `Manifest`, `metadata/layout.conf`
   or file name in an overlay that leads to command injection.
 - Unsafe file handling: predictable temp files, writes outside the overlay or

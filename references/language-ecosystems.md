@@ -1,6 +1,6 @@
 # Language Ecosystem Patterns for Gentoo Ebuilds
 
-Per-language patterns, gotchas, and working examples from the bentoo overlay.
+Per-language patterns, gotchas, and working real-world examples.
 
 **Canonical references** (per-eclass docs, normative):
 - https://api.gentoo.org/eclass-reference/all-eclasses.html — index for every eclass (`go-module`, `cargo`, `distutils-r1`, `python-r1`, `perl-module`, etc.).
@@ -42,7 +42,7 @@ RESTRICT="test"  # Go tests often need network/docker; restrict by default
 Most Go programs have a `version.Version` or similar variable. Inject it at build time:
 
 ```bash
-# Real example from docker-buildx in this overlay:
+# Real example (docker-buildx):
 src_compile() {
     local _buildx_r='github.com/docker/buildx'
     local version=${PV}
@@ -277,7 +277,7 @@ EANT_BUILD_TARGET="jar"
 ### PYTHON_COMPAT Array
 
 ```bash
-PYTHON_COMPAT=( python3_{11..14} )  # supports python 3.11-3.14
+PYTHON_COMPAT=( python3_{12..15} )  # supports python 3.12-3.15
 PYTHON_COMPAT=( python3_12 python3_13 )  # specific versions only
 ```
 
@@ -295,7 +295,7 @@ PYTHON_COMPAT=( python3_12 python3_13 )  # specific versions only
 
 ```bash
 EAPI=8
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 DISTUTILS_USE_PEP517=setuptools
 
 inherit distutils-r1
@@ -367,7 +367,7 @@ python_check_deps() {
 
 ### Eclass: ruby-fakegem
 
-**Pattern** (from erb ebuild in this overlay):
+**Pattern** (real-world example: erb):
 ```bash
 EAPI=8
 
@@ -461,7 +461,7 @@ PERL_MB_OPT="--installdirs vendor"
 
 **Critical rule**: Never compile Electron/Node.js packages from source in Gentoo. Electron requires a specific Chromium version and its own Node.js — compiling it is practically impossible. Always use binary repack from official .deb releases.
 
-### Full Binary .deb Pattern (from cursor in this overlay)
+### Full Binary .deb Pattern (a proprietary Electron editor shipped as .deb)
 
 ```bash
 EAPI=8
@@ -473,17 +473,17 @@ inherit chromium-2 desktop pax-utils unpacker xdg optfeature shell-completion
 BUILD_ID="93e276db8a03af947eafb2d10241e2de17806c29"
 SRC_URI="
     amd64? (
-        https://downloads.cursor.com/production/${BUILD_ID}/linux/x64/deb/amd64/deb/cursor_${PV}_amd64.deb
+        https://downloads.example.com/production/${BUILD_ID}/linux/x64/deb/amd64/deb/fooeditor_${PV}_amd64.deb
             -> ${P}-amd64.deb
     )
     arm64? (
-        https://downloads.cursor.com/production/${BUILD_ID}/linux/arm64/deb/arm64/deb/cursor_${PV}_arm64.deb
+        https://downloads.example.com/production/${BUILD_ID}/linux/arm64/deb/arm64/deb/fooeditor_${PV}_arm64.deb
             -> ${P}-arm64.deb
     )
 "
 S="${WORKDIR}"
 
-LICENSE="cursor"
+LICENSE="fooeditor"
 SLOT="0"
 KEYWORDS="-* ~amd64 ~arm64"   # -* means "not stable on any arch by default"
 RESTRICT="bindist mirror strip"
@@ -526,11 +526,11 @@ Electron bundles arm64 and x64 binaries even for amd64 packages. Remove them to 
 src_prepare() {
     default
 
-    # Remove foreign arch binaries (from cursor ebuild):
+    # Remove foreign-arch binaries:
     if use amd64; then
-        rm -r "${CURSOR_HOME}/resources/app/extensions/cursor-agent/dist/vendor/ripgrep/arm64-linux" || die
+        rm -r "${APP_HOME}/resources/app/extensions/app-agent/dist/vendor/ripgrep/arm64-linux" || die
     elif use arm64; then
-        rm -r "${CURSOR_HOME}/resources/app/extensions/cursor-agent/dist/vendor/ripgrep/x64-linux" || die
+        rm -r "${APP_HOME}/resources/app/extensions/app-agent/dist/vendor/ripgrep/x64-linux" || die
     fi
 }
 ```
@@ -556,10 +556,10 @@ src_prepare() {
 ```bash
 src_install() {
     # Rewrite desktop file (upstream Exec= path is wrong for Gentoo):
-    sed -e "s|^Exec=/.*/cursor|Exec=cursor ${EXEC_EXTRA_FLAGS[*]}|" \
-        -e "s|^Icon=.*|Icon=cursor|" \
-        usr/share/applications/cursor.desktop > "${T}/cursor.desktop" || die
-    domenu "${T}/cursor.desktop"
+    sed -e "s|^Exec=/.*/fooeditor|Exec=fooeditor ${EXEC_EXTRA_FLAGS[*]}|" \
+        -e "s|^Icon=.*|Icon=fooeditor|" \
+        usr/share/applications/fooeditor.desktop > "${T}/fooeditor.desktop" || die
+    domenu "${T}/fooeditor.desktop"
 
     # Install icon at multiple sizes for hicolor theme compatibility:
     local size

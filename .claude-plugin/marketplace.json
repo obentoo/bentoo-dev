@@ -11,7 +11,7 @@
     {
       "name": "bentoo-dev",
       "source": "./",
-      "description": "Develop and maintain Gentoo ebuilds and overlays — create, edit, bump, clean, and QA-validate packages with specialized subagents.",
+      "description": "Develop and maintain Gentoo ebuilds and overlays — create, edit, bump, clean, and QA-validate packages; writes run inline, sub-agents only read.",
       "author": {
         "name": "lucascouts",
         "email": "lucascs@protonmail.com"

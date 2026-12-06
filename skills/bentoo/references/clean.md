@@ -1,59 +1,81 @@
 # Reference: clean
 
-Operational detail for the `clean` intent (overlay maintenance) of the `bentoo` skill.
-
-## Sub-agent
-
-`overlay-maintainer`
+Procedure for the `clean` intent (overlay maintenance) of the `bentoo` skill.
+It runs **inline, in the main thread** — see "Why inline" in `SKILL.md`. The
+scan half is read-only and may be fanned out to parallel sub-agents on a large
+overlay; every change is applied here.
 
 ## Modes
 
-- `clean`: remove obsolete versions (preserves live ebuilds and the newest version; never empties a directory).
-- `refresh-manifests`: regenerate stale Manifests in batch. With `pkgdev manifest`,
+- `clean`: remove obsolete versions (keeps live ebuilds and the newest version;
+  never empties a directory).
+- `refresh-manifests`: regenerate stale Manifests. With `pkgdev manifest`,
   **always pass an explicit target** — with no target it rewrites the whole overlay.
-- `refresh-cache`: regenerate `metadata/md5-cache` per package via `egencache`
-  (only when the overlay keeps that directory); drops orphan entries left behind
-  by earlier bumps.
-- `full-audit`: detect problems (obsolete versions, stale Manifests, missing metadata.xml, orphan DIST entries) and apply fixes.
-- `news`: create or edit a GLEP 42 news item under `metadata/news/YYYY-MM-DD-slug/` from the template at `${CLAUDE_PLUGIN_ROOT}/assets/templates/news-item.txt` (`Title/Author/Posted/Revision/News-Item-Format` headers plus `Display-If-*` conditions).
-- `updates`: record package renames and moves in `profiles/updates/<Qn-YYYY>` (`move <old> <new>`, `slotmove <atom> <old> <new>`).
-- `mask`: add or edit entries in `profiles/package.mask` (a comment carrying author, date and reason above the atom is mandatory).
+- `refresh-cache`: regenerate `metadata/md5-cache` per package (only when the
+  overlay keeps that directory) and drop orphan entries left by earlier bumps.
+- `full-audit`: detect problems (obsolete versions, stale Manifests, missing
+  metadata.xml, orphan DIST entries) and fix them.
+- `news`: create or edit a GLEP 42 news item under
+  `metadata/news/YYYY-MM-DD-slug/` from
+  `${CLAUDE_PLUGIN_ROOT}/assets/templates/news-item.txt`
+  (`Title/Author/Posted/Revision/News-Item-Format` plus `Display-If-*`).
+- `updates`: record moves in `profiles/updates/<Qn-YYYY>`
+  (`move <old> <new>`, `slotmove <atom> <old> <new>`).
+- `mask`: add or edit `profiles/package.mask` entries following the GLEP 84
+  format (an author/date line plus the reason, in a comment block directly
+  above the atom(s), is mandatory).
 
-> For the `mask` and `full-audit` modes, load `package.mask` verbatim with
-> `bash ${CLAUDE_PLUGIN_ROOT}/scripts/overlay-context.sh --full`. It is **not**
-> part of the skill's default context — those are ~15 KB the other modes never use.
-
-## Payload to sub-agent
-
-Invoke `overlay-maintainer` through the `Agent` tool with:
-
-1. **Task**: `clean` | `refresh-manifests` | `refresh-cache` | `full-audit` | `news` | `updates` | `mask`
-2. **Scope**: a single package `<category/package>`, or `--all` (whole overlay)
-3. **Profile content**: the profile markdown loaded by the skill
-4. **Safety flags**:
-   - **NEVER** remove live ebuilds (`*-9999.ebuild`)
-   - **NEVER** empty a package directory (always keep the newest version)
-   - State explicitly that confirmation was already obtained, so the sub-agent
-     does not try to ask for it. It cannot: confirmation is the router's job
-     (see below), and the sub-agent has no interactive channel of its own.
+For `mask` and `full-audit`, load `package.mask` verbatim with
+`bash ${CLAUDE_PLUGIN_ROOT}/scripts/overlay-context.sh --full`. It is **not**
+in the skill's default context — ~15 KB the other modes never use.
 
 ## Required arguments
 
-Before delegating, make sure you have:
-- `<scope>`: a specific `<category/package>` or `--all`
-- The intended mode (if ambiguous, ask: "prune old versions, regenerate manifests, or a full audit?")
+- `<scope>`: one `<category/package>` or `--all`
+- The mode (if ambiguous, ask: "prune old versions, regenerate manifests, or a
+  full audit?")
 
-When the scope is `--all` and the mode is `clean`, ask the user for explicit
-confirmation **before delegating** — that is a destructive action at scale, and
-this is the only point in the flow where a question can be asked. The router
-runs inline and can prompt; the sub-agent runs in its own context and cannot.
-Never delegate a destructive `--all` on the assumption that the sub-agent will
-check with the user.
+When the scope is `--all` and the mode removes files, ask the user for explicit
+confirmation first — a destructive action at scale.
 
-## Post-action
+## Step 1 — Scan (read-only)
 
-Report to the user:
-- Packages scanned / removed / Manifest regenerated / metadata created
-- Orphan md5-cache entries before and after (or "the overlay keeps no md5-cache")
-- Failures (network errors during manifest fetch, and so on)
-- Final overlay state
+For each `category/package/`: multiple versions that may need pruning; DIST
+lines no ebuild references; missing or stale Manifest; missing metadata.xml.
+Build the full list before changing anything.
+
+## Step 2 — Act
+
+**Removing obsolete ebuilds**
+- Confirm the newest ebuild exists and is non-empty first.
+- Never leave a package directory with zero ebuilds; never remove a 9999
+  unless explicitly asked.
+
+**Regenerating Manifests**
+- `cd <overlay-root> && pkgdev manifest <cat>/<pkg>` per package (never bare),
+  or `ebuild <newest-ebuild> manifest` when pkgdev is missing.
+- This refreshes DIST lines for distfiles still referenced; it does not
+  necessarily drop lines whose ebuild still exists. Verify before deleting any
+  DIST line by hand.
+- A failure (e.g. network) is logged and the batch continues; report all
+  failures at the end.
+
+**md5-cache** (only when `metadata/md5-cache/` exists)
+- Every bump leaves the previous entry behind; count orphans by comparing
+  entries against live ebuilds.
+- Regenerate per package with
+  `${CLAUDE_PLUGIN_ROOT}/scripts/egencache-checkout.sh --revert <overlay> <cat/pkg>...`
+  (see `bump.md` Step 6: checkout-aware repos.conf, explicit targets, and the
+  out-of-scope rewrites reported and reverted).
+- Never run `pkgcheck scan` in a checkout another session is using: it rewrites
+  md5-cache in the tree it scans.
+
+**Missing metadata.xml**
+- Minimal valid file: XML declaration, `<pkgmetadata>`, `<maintainer>` from
+  `CLAUDE_PLUGIN_OPTION_MAINTAINER_*` (or the overlay profile).
+
+## Step 3 — Report
+
+Packages scanned / removed / Manifest regenerated / metadata created; orphan
+md5-cache entries before and after (or "the overlay keeps no md5-cache");
+failures; final overlay state.

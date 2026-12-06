@@ -4,7 +4,7 @@
 EAPI=@@EAPI@@
 
 DISTUTILS_USE_PEP517=@@BUILD_BACKEND@@
-PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_COMPAT=( python3_{12..15} )
 
 # The pypi eclass derives SRC_URI from ${PN}/${PV} automatically — do NOT
 # declare SRC_URI manually below. If the PyPI project name differs from ${PN}:

@@ -6,7 +6,7 @@
 
 一款用于开发和维护 **Gentoo ebuild 与 overlay** 的 Claude Code 插件。为 ebuild 的完整生命周期（创建、编辑、版本升级、清理、QA 验证）提供专用技能（skill）、子代理、钩子（hook）、监视器和参考资料。
 
-> **状态：** v0.4.0 — README 与权限提示已翻译为西班牙语、巴西葡萄牙语、俄语和简体中文（见 `CHANGELOG.md`）。
+> **状态：** v0.5.0 — 写入改为内联执行；钩子基于 234 个真实会话重建（误报的提醒、lint 错误和 rm 提示大幅减少）；新增五个无需 root 的辅助脚本；新增针对新 Python 目标的 `compat` 意图（见 `CHANGELOG.md`）。
 > **规范目标：** Claude Code v2.1.259+（后续版本同样适用）。
 
 > **与具体 overlay 无关。** 本插件虽由 Bentoo 项目维护，但面向**任何**活跃的
@@ -22,7 +22,6 @@
 | `SessionStart` / `CwdChanged` 钩子                          | v2.1.83         |
 | `PreToolUse` `permissionDecision: "ask"` JSON 结构          | v2.1.83         |
 | `permissionDecision: "defer"`（仅限无头模式 `-p`）          | v2.1.89         |
-| `bin/` 自动加入 PATH                                        | v2.1.91         |
 | `hookSpecificOutput.sessionTitle`（UserPromptSubmit）       | v2.1.94         |
 | `monitors/monitors.json` 后台监视器                         | v2.1.105        |
 | `claude plugin tag`（发布版本）                             | v2.1.118        |
@@ -34,16 +33,17 @@
 
 上表每一行都已对照
 [上游 CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)
-核实，只有三项例外：它们没有对应的 changelog 条目，未经核实沿用至今：
-`bin/` 自动加入 PATH（v2.1.91）、`displayName`（v2.1.143），以及
+核实，只有两项例外：它们没有对应的 changelog 条目，未经核实沿用至今：
+`displayName`（v2.1.143），以及
 `permissionDecision: "ask"` 的引入（v2.1.83 — v2.1.101 的后续条目提到它时称其
 已经存在，因此该功能确实存在，只是引入它的版本尚未确认）。`statusMessage`
 同样没有 changelog 条目，因此不标注任何版本，而不是填一个猜测的版本。
 
 总体目标取最高的条目，而不是更低的版本：插件用到了表中列出的每一项功能。其中 v2.1.259
 修复了 *“钩子的 `if` 条件（如 `Bash(cat *)`）在无关的 Bash 命令上触发”* — 本插件
-通过 `if: Bash(cp *)` / `(mv *)` / `(sed *)` 路由六个钩子，因此在更早的版本上，它们会
-在无关命令上触发。脚本在找不到 `.ebuild` 时以 0 退出，所以两种情况下行为都正确；
+通过 `if: Bash(cp *)` / `(mv *)` / `(sed *)` / `(cat *)` / `(tee *)` /
+`(perl *)` / `(git mv *)` / `(pycargoebuild *)` 路由十六个钩子，因此在更早的版本上，它们会
+在无关命令上触发。脚本在命令没有写入任何 `.ebuild` 时以 0 退出，所以两种情况下行为都正确；
 区别只在于白白启动的进程。
 
 ---
@@ -52,31 +52,37 @@
 
 - **单一的自然语言入口** — `/bentoo-dev:bentoo "<instruction>"`。
   该技能接收自由格式的请求，识别意图
-  （`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap`），有歧义时询问用户，
-  加载对应的参考资料（`skills/bentoo/references/<intent>.md`），
-  并将任务委派给负责该操作的专用子代理。示例：
-  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"` → `ebuild-creator`
-  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"` → `ebuild-bumper`
-  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"` → `ebuild-editor`
-  - `/bentoo-dev:bentoo "run QA on dev-libs/foo"` → `qa-checker`
-  - `/bentoo-dev:bentoo "clean the whole overlay"` → `overlay-maintainer`
-  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"` → `overlay-maintainer`
+  （`create` / `bump` / `edit` / `qa` / `clean` / `bootstrap` / `compat`），有歧义时询问用户，
+  加载对应的操作流程（`skills/bentoo/references/<intent>.md`），
+  并**在主线程中**执行它。示例：
+  - `/bentoo-dev:bentoo "create dev-libs/foo 1.2.3 from <upstream>"`
+  - `/bentoo-dev:bentoo "bump app-misc/bar to 2.1"`
+  - `/bentoo-dev:bentoo "add USE flag wayland to games-util/baz"`
+  - `/bentoo-dev:bentoo "run QA on the whole overlay"` → `qa-checker` 子代理
+  - `/bentoo-dev:bentoo "clean the whole overlay"`
+  - `/bentoo-dev:bentoo "bootstrap a new overlay at ~/myoverlay"`
+  - `/bentoo-dev:bentoo "add python3_15 to every dev-python package"` → `compat`
 
   基于描述匹配的自动触发依然有效 — *“bump mesa to 26.0.5”*
   或 *“package XYZ from .deb”* 无需输入 `/bentoo-dev:bentoo` 即可自动调用该技能。
-- **5 个专用子代理**，位于 `agents/` — 由 `bentoo` 技能通过 `Agent` 工具调用；每个子代理都声明 `effort`、`maxTurns`、`tools`、`disallowedTools`、`color`，并通过 `skills:` frontmatter 预加载 gotchas 参考资料。
+- **写入内联执行，子代理只用于读取。** 负责写入的子代理必须先重新了解主线程
+  已经知道的一切；实测表明，这比内联完成写入消耗更多 token 和时间，而且把
+  `effort` 设得高于会话默认值也毫无收益。插件唯一的子代理是 `qa-checker`
+  （只读，通过 `skills:` 预加载 gotchas）；该技能还会把相互独立的只读查询
+  分发给并行的子代理。没有任何组件设置 `effort`。
 - **确定性钩子**，覆盖 11 个生命周期事件 — 完整列表见 [Hooks](#hooks)。其中起关键作用的有：
   - `SessionStart` / `CwdChanged`（自动检测 overlay，并缓存为有界摘要）。
-  - `PreToolUse` Bash（rm 安全检查，给出 `deny`/`ask` 决定）。
-  - `PostToolUse` Write|Edit（lint、Manifest 提醒）。
-  - `PostToolUse` Bash `if: cp|mv|sed`（捕获绕过 Write|Edit、经由 Bash 对 `.ebuild` 的修改；有意不使用 `FileChanged` — 它匹配的是字面文件名，而不是通配模式）。
-  - `Stop`（Manifest 过期检查关卡，识别 `thin-manifests`）。
+  - `PreToolUse` Bash（rm 安全检查：仅当某个包将不剩任何 ebuild 时才给出 `ask`）。
+  - `PostToolUse` Write|Edit（lint、Manifest 提醒 — 只有触及 `SRC_URI` 或其展开的变量的 Edit 才计入）。
+  - `PostToolUse` Bash `if: cp|mv|sed|cat|tee|perl|git mv|pycargoebuild`（捕获绕过 Write|Edit、经由 Bash 对 `.ebuild` 的写入；只有命令实际**写入**的内容才计入 — `sed -n`、`grep`、`cp` 的源文件都属于读取；有意不使用 `FileChanged` — 它匹配的是字面文件名，而不是通配模式）。
+  - `Stop` / `SubagentStop`（针对**本线程**写入的 ebuild 的 Manifest + `metadata.xml` 关卡 — 绝不涉及其他会话的 worktree 或草稿）。
   - `PreCompact`（重新注入 overlay 身份信息，使其在压缩后得以保留）和
     `StopFailure`（将因 API 错误而终止的情况记录到 `${CLAUDE_PLUGIN_DATA}/stop-failures.log`）。
-- **后台监视器**（v2.1.105），监视 portage ELOG 和 `pkgcheck` 的检查结果，仅在相关技能调用期间运行。
+- **无需 root 的辅助脚本** — `prove-build.sh`（在私有配置根目录中运行直到 `install` 的各阶段；`VERDICT: PASS — STOPPED AT <phase> — not merged`）、`pretend-resolve.sh`（针对检出副本运行 `emerge -pv`）、`egencache-checkout.sh`（只为指定的包生成 md5-cache，并还原附带的改写）、`refresh-crates.sh`（将 CRATES / Go vendor tarball 与新的 lockfile 比对，`--apply` 时运行 `pycargoebuild`）、`verify-distfile.sh`（对每个 `SRC_URI` 执行 GET + 大小 + 哈希校验，绝不用 HEAD）。见[辅助脚本](#辅助脚本)。
+- **后台监视器**（v2.1.105），监视 portage ELOG 以及（可选启用的）`pkgcheck` 检查结果，仅在相关技能调用期间运行。
 - **输出样式** `qa-report`，用于生成确定、可解析的 QA 报告。
 - **本地化的权限提示** — rm 安全钩子的 `ask` 提示跟随你的语言环境（`LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG`，与 gettext 相同），支持西班牙语、巴西葡萄牙语、俄语和简体中文，否则回退到英语。Claude 读取的一切内容 — 技能、代理、参考资料、钩子上下文、`deny` 和 `block` 原因 — 都有意保持英文：翻译后的提示会让模型表现变差，也帮不了任何用户。见 `scripts/lib/i18n.sh`。
-- **英文触发词**，集中在 `bentoo` 技能的 `description` 和 `when_to_use` 中，使全部六种操作都能高保真地自动触发。自 0.3.0 起，用其他语言书写的指令不再自动触发该技能；请用 `/bentoo-dev:bentoo "…"` 显式调用。
+- **英文触发词**，集中在 `bentoo` 技能的 `description` 和 `when_to_use` 中，使全部七种操作都能高保真地自动触发。自 0.3.0 起，用其他语言书写的指令不再自动触发该技能；请用 `/bentoo-dev:bentoo "…"` 显式调用。
 - **15 个 ebuild 模板**，位于 `assets/templates/`（包括 `source-pypi`、`virtual`、`acct-user`、`acct-group`），外加 `metadata.xml` 和一个 GLEP 42 `news-item.txt`；通过 `render-template.sh --env` 进行规范的占位符替换，支持参数化的 `@@EAPI@@`（默认渲染为 8；可选 `EAPI=9`）和 `@@KEYWORDS@@`。
 - **按 overlay 区分的配置档**，位于 `assets/profiles/` — 目前有 `bentoo` 和 `default`。
 - **模块化参考资料**，位于 `references/` — `gotchas.md` 作为技能预加载；其余按需延迟加载。
@@ -96,10 +102,17 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 ### Marketplace
 
-发布后，可通过以下方式安装：
+从本仓库提供的 marketplace 安装（Claude Code 2.1.275+ 一步完成）：
 
 ```bash
-/plugin install bentoo-dev@<marketplace-name>
+/plugin install bentoo-dev --marketplace obentoo/bentoo-dev
+```
+
+在更早的版本中，先添加 marketplace：
+
+```bash
+/plugin marketplace add obentoo/bentoo-dev
+/plugin install bentoo-dev@bentoo-dev
 ```
 
 ### 配置用户值
@@ -108,11 +121,16 @@ claude --plugin-dir ~/.claude/plugins/bentoo-dev
 
 | 键                        | 用途                                                 | 默认值                   |
 |---------------------------|------------------------------------------------------|--------------------------|
-| `maintainer_email`        | `metadata.xml` 中的 `<email>`                        | `lucascs@protonmail.com` |
-| `maintainer_name`         | `metadata.xml` 中的 `<name>`                         | `lucascouts`             |
+| `maintainer_email`        | `metadata.xml` 中的 `<email>`                        | _（空）_                 |
+| `maintainer_name`         | `metadata.xml` 中的 `<name>`（可选，GLEP 68）        | _（空）_                 |
 | `maintainer_type`         | `type=` 属性（`person` / `project` / `nobody`）      | `person`                 |
 | `default_keywords`        | 新 ebuild 的 KEYWORDS                                | `~amd64`                 |
 | `preferred_overlay_path`  | 可选的默认 overlay 路径（为空时自动检测）            | _（未设置）_             |
+| `pkgcheck_watch`          | 运行后台 `pkgcheck-watch` 监视器                     | `false`                  |
+
+维护者相关的值在发布时**为空**。没有设置邮箱时，`create` 流程会询问你
+（或使用 overlay 配置档中的值），而 `render-template.sh` 会写入
+`<!-- maintainer-needed -->`，而不是凭空编造一个 `<maintainer>` 块。
 
 这些值以 `CLAUDE_PLUGIN_OPTION_*` 环境变量的形式提供给脚本和子代理（该前缀符合 Claude Code v2.1.x `env-vars` 参考文档的现行规范）。
 
@@ -134,13 +152,11 @@ bentoo-dev/
 │   │       ├── bump.md
 │   │       ├── edit.md
 │   │       ├── qa.md
-│   │       └── clean.md
-│   └── gotchas/SKILL.md            # internal: preloaded by sub-agents
-├── agents/                         # 5 sub-agents (delegated via Agent tool)
-│   ├── ebuild-creator.md
-│   ├── ebuild-editor.md
-│   ├── ebuild-bumper.md
-│   ├── overlay-maintainer.md
+│   │       ├── clean.md
+│   │       ├── bootstrap.md
+│   │       └── compat.md           # new Python target across many packages
+│   └── gotchas/SKILL.md            # internal: preloaded by qa-checker
+├── agents/                         # read-only sub-agents only
 │   └── qa-checker.md
 ├── hooks/hooks.json                # SessionStart / CwdChanged / PreToolUse / PostToolUse / SubagentStop / Stop / PreCompact
 ├── monitors/monitors.json          # portage-elog + pkgcheck-watch (v2.1.105+)
@@ -150,6 +166,14 @@ bentoo-dev/
 │   ├── overlay-context.sh          # cache-first context for the skill
 │   ├── lib/hook-common.sh          # shared payload/target helpers
 │   ├── lib/i18n.sh                 # message catalogs for user-facing hook text
+│   ├── lib/portage-root.sh         # private PORTAGE_CONFIGROOT (no root)
+│   ├── lib/fetchmap.py             # SRC_URI fetch map via Portage
+│   ├── prove-build.sh              # phases up to install, nothing merged
+│   ├── pretend-resolve.sh          # emerge -pv against the checkout
+│   ├── egencache-checkout.sh       # md5-cache for given packages only
+│   ├── refresh-crates.sh           # CRATES / Go vendor vs new lockfile
+│   ├── verify-distfile.sh          # GET + hash every SRC_URI
+│   ├── python-compat.sh            # PYTHON_COMPAT with brace ranges expanded
 │   ├── cache-overlay.sh            # SessionStart / CwdChanged hook target
 │   ├── quick-lint.sh
 │   ├── manifest-reminder.sh
@@ -158,12 +182,11 @@ bentoo-dev/
 │   ├── monitor-elog.sh
 │   ├── monitor-pkgcheck.sh
 │   ├── render-template.sh          # substitutes @@VAR@@ in templates
-│   └── plugin-data-dir.sh
-├── tests/i18n.bats                 # catalogs, locale selection, localized rm prompt
-├── bin/                            # PATH-exposed wrappers
-│   ├── gentoo-overlay-detect
+│   ├── gentoo-ebuild-lint          # wrappers (bin/ until 0.5.0):
+│   ├── gentoo-overlay-detect       #   run as ${CLAUDE_PLUGIN_ROOT}/scripts/<name>
 │   ├── gentoo-overlay-cache
-│   └── gentoo-ebuild-lint
+│   └── plugin-data-dir.sh
+├── tests/                          # bats: hooks, i18n, every helper script, evals
 ├── references/                     # progressive-disclosure docs
 │   ├── gotchas.md                  # preloaded via skills/gotchas
 │   ├── eclass-guide.md
@@ -185,13 +208,13 @@ bentoo-dev/
 | SessionEnd         | _（无）_                                      | `cleanup-cache.sh`                    | 丢弃本会话的 overlay 缓存，使下一个会话从头重新检测。                                         |
 | CwdChanged         | _（无）_                                      | `cache-overlay.sh`                    | 用户在不同 overlay 之间切换时刷新缓存。                                                       |
 | UserPromptSubmit   | _（无）_                                      | `session-title.sh`                    | 对 `/bentoo-dev:*` 调用，通过 `hookSpecificOutput.sessionTitle` 自动重命名会话。             |
-| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | 对删除目录中唯一 `.ebuild` 的 rm 给出 `deny`；对有孤立 DIST 风险的 rm 给出 `ask`。           |
+| PreToolUse         | `Bash` + `if: Bash(rm *)`                     | `safety-rm-check.sh`                  | 在 `rm`/`git rm` 将使某个 overlay 包不剩任何 ebuild 之前给出 `ask`（只看操作数；展开通配符；临时目录和干净的 git 检出副本直接放行）。 |
 | PreToolUse         | `Bash` + `if: Bash(git rm *)`                 | `safety-rm-check.sh`                  | 对 `git rm` 执行同样的关卡（单独一条 — 文档未说明 `if:` 支持管道符 OR）。                    |
-| PostToolUse        | `Write\|Edit`                                 | `quick-lint.sh` + `manifest-reminder.sh` | lint EAPI、版权头和年份、`eapply_user`（限定于 `src_prepare`）、KEYWORDS、SLOT、LICENSE；SRC_URI 变更时提醒。 |
-| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | 对 `ebuild ... manifest` 失败进行分类（网络/校验和/404/权限）并建议后续步骤。                |
-| PostToolUse        | `Bash` + `if: cp\|mv\|sed`                     | `quick-lint.sh` + `manifest-reminder.sh` | 捕获经由 Bash（`cp`/`mv`/`sed`）、绕过 `Write\|Edit` 对 `.ebuild` 的修改。               |
-| SubagentStop       | `ebuild-creator`                              | `ebuild-creator-validate.sh`          | 若任何新建的包缺少 `metadata.xml` 或 `Manifest`，则阻止停止。                                 |
-| Stop               | _（任意）_                                    | `manifest-stale-check.sh`             | 若被修改的 ebuild 的 Manifest 已过期，则阻止本轮结束（跳过 `thin-manifests` overlay）。      |
+| PostToolUse        | `Write` / `Edit` + `if: *(*.ebuild)`          | `quick-lint.sh` + `manifest-reminder.sh` | lint EAPI、版权头和年份、`eapply_user`（接受 eclass 的 `*_src_prepare`）、KEYWORDS、SLOT/LICENSE（识别 eclass）、互相绑定的伙伴包；仅在缺少 DIST 条目时提醒，并给出 `cd <root> && pkgdev manifest <cat/pkg>`。 |
+| PostToolUseFailure | `Bash`                                        | `manifest-failure-diagnose.sh`        | 对 `ebuild … manifest` / `pkgdev manifest` 失败进行分类（网络/校验和/404/权限）并建议后续步骤。 |
+| PostToolUse        | `Bash` + `if: cp\|mv\|sed\|cat\|tee\|perl\|git mv\|pycargoebuild` | `quick-lint.sh` + `manifest-reminder.sh` | 捕获经由 Bash（`sed -i`、重定向、复制/移动的目标）、绕过 `Write\|Edit` 对 `.ebuild` 的写入。 |
+| SubagentStop       | _（任意）_                                    | `manifest-stale-check.sh`             | 与 Stop 相同的关卡，作用于该子代理写入的 ebuild（对只读代理不起作用）。                       |
+| Stop               | _（任意）_                                    | `manifest-stale-check.sh`             | 只要本线程写入的某个 ebuild 缺少其版本的 DIST 条目，或其所在的包缺少 `metadata.xml`，就阻止本轮结束。 |
 | StopFailure        | _（任意）_                                    | `stopfailure-log.sh`                  | 将因 API 错误（速率限制、计费、最大 token 数）而终止的情况记录到 `stop-failures.log`。       |
 | PreCompact         | _（任意）_                                    | `precompact-reinject-overlay.sh`      | 重新注入缓存的 overlay 身份信息，使其在对话压缩后得以保留。                                   |
 
@@ -227,7 +250,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-overlay.sh" --summary  # same summary
 ### 无需模型的批量 lint
 
 `scripts/quick-lint.sh` 同时也是一个 CLI。`qa-checker` 代理每次运行时调用它一次，
-因此七项机械检查不消耗任何成本：
+因此八项机械检查不消耗任何成本：
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...]
@@ -236,13 +259,20 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh" --json <ebuild> [<ebuild> ...
 
 严重级别遵循 PMS：缺少 `SLOT` 或 `LICENSE` 属于**错误**（EAPI 8 中 SLOT 没有
 隐式默认值）；过时的版权年份属于**警告**。`virtual/*`、`acct-user/*` 和 `acct-group/*`
-不安装任何文件，因此有意不要求 `LICENSE`。始终以 0 退出 — 检查结果就是输出。
+不安装任何文件，因此有意不要求 `LICENSE`。由继承的 eclass 设置的 SLOT / LICENSE
+（会沿着该 eclass 自身的 `inherit` 继续追踪，例如 `kernel-build` → `kernel-install`）、
+在 `if` 内部或 `&&` 之后设置的，都算作已设置；eclass 的 `*_src_prepare` 调用满足
+`eapply_user` 规则。一个绑定到 `${PV}` 的依赖（`~cat/pkg-${PV}`、
+`=cat/pkg-${PV}*`），如果其伙伴包不存在该版本，则属于**警告** — 说明一对相互绑定的包
+只升级了其中一个。始终以 0 退出 — 检查结果就是输出。
 
 ### `permissionDecision`：`ask` 与 `defer`
 
-PreToolUse 钩子 `safety-rm-check.sh` 在孤立 DIST 的情况下输出
-`permissionDecision: "ask"`（交互式提示），在删除包目录中唯一的 `.ebuild` 时
-输出 `"deny"`。`defer` 专用于无头模式（`-p` 参数，v2.1.89+），
+PreToolUse 钩子 `safety-rm-check.sh` 在某条命令会使某个 overlay 包不剩任何 ebuild 时
+（显式的 `rm`、展开后的通配符，或触及某个包的递归 `rm`）输出
+`permissionDecision: "ask"`，其他情况下不输出任何内容。它从不拒绝：有意删除一个包是正当操作。
+在较新版本旁删除一个旧版本、临时目录和构建目录，以及干净的 git overlay 检出副本，
+都会被静默放行。`defer` 专用于无头模式（`-p` 参数，v2.1.89+），
 **不是**交互式“请确认”提示的正确取值。
 
 ### 加固 `rm`（fail-open 钩子 + 权限规则）
@@ -256,7 +286,7 @@ PreToolUse 钩子 `safety-rm-check.sh` 在孤立 DIST 的情况下输出
 { "permissions": { "ask": ["Bash(rm *.ebuild)", "Bash(rm -r *)"] } }
 ```
 
-作为兜底，钩子仍会把 `.ebuild` 文件附近的递归/通配 `rm` 升级为
+作为兜底，钩子仍会把它无法展开的通配符（变量、引号）转为
 `ask` 提示。
 
 ### 检查点（checkpointing）注意事项
@@ -269,22 +299,30 @@ PreToolUse 钩子 `safety-rm-check.sh` 在孤立 DIST 的情况下输出
 2. 检查点**也不会恢复子代理的修改**。根据
    [检查点文档](https://code.claude.com/docs/en/checkpointing)，只有在前台运行的
    fork 技能的修改会被恢复；对于其他任何子代理，*“回退不会恢复这些修改。请使用 git 还原它们。”*
-   本插件中的每一次写入都发生在五个子代理之一的内部。
 
-因此 `/rewind` 并不是 overlay 工作的安全网。**请使用 git。** 这正是本插件提供
-确定性的 Manifest 过期检查和 rm 安全钩子、而不依赖检查点的原因，也是
-`safety-rm-check.sh` 选择拒绝而非警告的原因。
+自 0.5.0 起写入改为内联执行，因此对 ebuild 的 `Write`/`Edit` 会被纳入检查点 —
+但 overlay 变更的大部分仍然经由 Bash 完成（升级时的 `cp`、`pkgdev manifest`、
+`pycargoebuild`、`egencache`），而这些不会被纳入。因此 `/rewind` 并不是 overlay 工作的安全网。
+**请使用 git。** 这正是本插件提供确定性的 Manifest 过期检查和 rm 安全钩子、
+而不依赖检查点的原因。
 
-### 定期运行 `pkgcheck`
+### 定期运行 `pkgcheck`（可选启用）
 
 pkgcheck 只有一条路径：**`pkgcheck-watch` 监视器**，在调用
-`bentoo` 技能时启动。它扫描缓存的 overlay，在出现新的 ERROR 级别结果时发出通知，
-并将每条新结果追加到 `${CLAUDE_PLUGIN_DATA}/pkgcheck.log`。
+`bentoo` 技能时启动。它**默认关闭** — 每次扫描消耗约 8–10 秒 CPU。
+可通过 userConfig 选项 `pkgcheck_watch`（或 `BENTOO_DEV_PKGCHECK_WATCH=1`）启用。
+监视器命令无法接收 `${user_config.*}`，因此脚本会从环境变量或你的 Claude Code
+`settings.json` 中的 `pluginConfigs` 读取该值。
+
+启用后，它仅在 overlay 的 git 状态发生变化时重新扫描，在出现**新的** ERROR 级别结果时
+发出通知，并将每条结果追加到 `${CLAUDE_PLUGIN_DATA}/pkgcheck.log`。它**绝不原地扫描
+可写的检出副本**：`pkgcheck scan` 会改写其所扫描目录树中的 `metadata/md5-cache`
+（它曾在另一个会话正在提交的检出副本中弄脏了 40 个文件），因此可写的 overlay 会被镜像到
+`${CLAUDE_PLUGIN_DATA}/pkgcheck-mirror`（rsync，排除 `.git`），然后扫描该镜像。
 
 监视器是实现这一点的原生机制。
 [计划任务文档](https://code.claude.com/docs/en/scheduled-tasks) 说得很直白：监视器
 *“完全避免了轮询，通常比按固定间隔重新运行提示更节省 token、响应也更快。”*
-过去曾有第二个由 cron 驱动的脚本重复执行同样的扫描；它已被删除，而不是任其逐渐偏离。
 
 可通过 `BENTOO_DEV_PKGCHECK_INTERVAL` 调整间隔（单位为秒，默认 300）。
 
@@ -295,10 +333,28 @@ pkgcheck 只有一条路径：**`pkgcheck-watch` 监视器**，在调用
 
 ---
 
+## 辅助脚本
+
+`scripts/` 中的五个脚本负责执行过去各个会话一再手工拼凑的检查。它们都是 bash 脚本，
+**无需 root**，支持 `--help`，并由 bats 测试覆盖。各操作流程会调用它们；你也可以直接调用。
+
+| 脚本 | 证明了什么 | 结束时输出 |
+|---|---|---|
+| `prove-build.sh <ebuild> [--until=unpack\|prepare\|configure\|compile\|install] [--path DIR] [--use FLAGS]` | 各阶段以非特权方式针对检出副本运行。私有 `PORTAGE_CONFIGROOT`（符号链接的 `/etc/portage`，真实的 `make.conf`/`repos.conf`/`bashrc`）、`FEATURES=-userpriv -usersandbox … unprivileged`、私有 `PORTAGE_TMPDIR`；额外的 PATH 通过私有 `bashrc` 设置 | `VERDICT: PASS — STOPPED AT <phase> — not merged` / `VERDICT: FAIL in <phase>` |
+| `pretend-resolve.sh [--overlay DIR] [--target python3_NN] <atom>…` | 在 overlay 指向检出副本的情况下 `emerge -pv` 能够解析；`--target` 会为每个 atom 请求一个 Python 目标，并标出 `PYTHON_COMPAT` 中缺少该目标的 atom | `RESOLVES` (0) / `NEEDS CHANGES` (2) / `UNSATISFIABLE` (1) |
+| `egencache-checkout.sh [--revert] <overlay> <cat/pkg>…` | 在检出副本中恰好为这些包重新生成 md5-cache；列出附带的改写，并在 `--revert` 时将其还原 | 退出码 0；若仍有超出范围的改动则为 3 |
+| `refresh-crates.sh [--apply] <ebuild>` | `CRATES`/`GIT_CRATES` 与新的 `Cargo.lock` 一致（`--apply`：对解压后的源码运行 `pycargoebuild -i`）；Go vendor/deps tarball 与 `go.mod`/`go.sum` 一致 | `UP TO DATE` (0) / `STALE` (3) |
+| `verify-distfile.sh <ebuild\|Manifest> [file]` | 每个 `SRC_URI` 提供的字节都与 Manifest 一致：GET（绝不用 HEAD）、大小、BLAKE2B、SHA512；指出 404 和地理重定向，并建议备用 URI | `VERDICT: PASS` (0) / `FAIL` (1) |
+
+它们只写入私有临时目录（对于需要下载的两个脚本，还会写入 distdir），
+从不合并任何东西，也从不触碰 `/etc/portage`。
+
+---
+
 ## 关键陷阱（参考）
 
-11 条必须掌握的规则集中在 `references/gotchas.md` 中，并通过
-`bentoo-dev:gotchas` 技能提供给子代理（通过 `skills:` frontmatter 预加载，
+21 条必须掌握的规则集中在 `references/gotchas.md` 中，并通过
+`bentoo-dev:gotchas` 技能提供给 `qa-checker` 子代理（通过 `skills:` frontmatter 预加载，
 并设置 `user-invocable: false`）：
 
 1. 覆盖 `src_prepare` 时必须调用 `eapply_user`
@@ -312,20 +368,30 @@ pkgcheck 只有一条路径：**`pkgcheck-watch` 监视器**，在调用
 9. `src_prepare` 中的 `default` 会应用 `PATCHES` + `eapply_user`
 10. 上游命名不一致时使用 `MY_P` / `MY_PN`
 11. `<stabilize-allarches/>` 是用 grep 匹配而不是解析的 — 切勿在 `metadata.xml` 中写入该字面标记，注释中也不行
+12. 版本升级时要根据新的 lockfile 重新生成 `CRATES` / Go vendor tarball
+13. `<eclass>_src_prepare` 已经调用了 `eapply_user` — 把它替换成 `default` 才是 bug
+14. `pkgcheck scan` 会在可写的检出副本中写入 md5-cache
+15. `egencache` 需要 `--repositories-configuration` 指向检出副本
+16. `pkgdev manifest` 必须带显式目标
+17. 非特权构建会忽略调用者的 PATH（请使用 `$PORTAGE_CONFIGROOT/etc/portage/bashrc`）；非 root 构建的 gpkg 记录的是 uid 1000
+18. 只到编译阶段的验证永远不会到达 `src_install`
+19. 通过 `${PV}` 相互绑定的包要一起升级
+20. 新的 Python 目标需要每个依赖都支持它
+21. 用 GET + 哈希来验证 distfile，绝不用 HEAD
 
-### 代理强制执行的 overlay 维护规则
+### 操作流程强制执行的 overlay 维护规则
 
 有两条规则不属于 ebuild 语法，却会悄无声息地让 overlay 腐化，它们已接入
-`ebuild-bumper` 和 `overlay-maintainer`：
+`bump` 和 `clean` 操作流程：
 
 - **`pkgdev manifest` 必须带显式目标。** 不带目标时，它会
   重写整个 overlay 的 Manifest。
 - **版本升级后按包重新生成 `metadata/md5-cache`**（如果该
   overlay 保留了它）— 否则上一个版本的条目会成为孤立项，
-  垃圾随每次升级而增长：
-  `egencache --repositories-configuration "$(portageq repos_config /)" --update --repo <repo> <cat>/<pkg>`。
-  在不是 Portage 所注册路径的检出副本上，`--repositories-configuration` 是必需的；
-  `egencache` 会忽略 `PORTAGE_CONFIGROOT` / `PORTAGE_REPOSITORIES`。
+  垃圾随每次升级而增长。`egencache-checkout.sh --revert <overlay>
+  <cat/pkg>` 为 egencache 提供一个 `location` 指向检出副本的仓库配置
+  （仅靠 `portageq repos_config /` 只会给出已注册的路径）以及一个私有的
+  `--config-root`，随后还原它在该包之外改写的内容。
 
 ---
 
@@ -366,8 +432,9 @@ marketplace。
 1. 在 `assets/profiles/<name>.md` 下添加新的 overlay 配置档。
 2. 在 `assets/templates/` 下添加新模板。
 3. 每当添加新技能或修改触发词时，更新 `evals/evals.json` 和 `evals/trigger-queries.json`。
-4. 提升 `.claude-plugin/plugin.json` 中的 `version`，并更新 `CHANGELOG.md`。
-5. 新增一条由**人**阅读的消息（权限提示，而不是钩子上下文）时，须在 `scripts/lib/i18n.sh` 的**每一个**目录中为它添加 ID；否则 `bats tests/i18n.bats` 会失败。修改 `README.md` 时，请同步更新译文（`README.<lang>.md`），或在 PR 中说明译文尚未跟上。
+4. 提升 `.claude-plugin/plugin.json`（以及 `.claude-plugin/marketplace.json`）中的 `version`，并更新 `CHANGELOG.md`。
+5. 运行本地检查：`bats tests/`、`shellcheck scripts/*.sh scripts/lib/*.sh scripts/gentoo-*`、`claude plugin validate .`。
+6. 新增一条由**人**阅读的消息（权限提示，而不是钩子上下文）时，须在 `scripts/lib/i18n.sh` 的**每一个**目录中为它添加 ID；否则 `bats tests/i18n.bats` 会失败。修改 `README.md` 时，请同步更新译文（`README.<lang>.md`），或在 PR 中说明译文尚未跟上。
 
 ---
 

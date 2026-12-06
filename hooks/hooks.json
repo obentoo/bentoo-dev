@@ -1,5 +1,5 @@
 {
-  "description": "bentoo-dev: deterministic safety, lint, and Manifest-staleness gates for Gentoo overlays. Every hook uses exec form (\"args\": []) so the command is spawned directly, with no shell to quote paths for.",
+  "description": "bentoo-dev: deterministic safety, lint, and Manifest-staleness gates for Gentoo overlays. Every hook uses exec form (\"args\": []) so the command is spawned directly, with no shell to quote paths for. File hooks carry `if: Write(*.ebuild)` / `if: Edit(*.ebuild)` so a non-ebuild write spawns no process at all. Verified live: an `if` rule matches only its own tool (Edit(...) never gates Write), and only the bare `*.ebuild` form matches files outside the cwd. Bash file hooks fire on cp/mv/sed/cat/tee/perl/git mv/pycargoebuild; the scripts then keep only the ebuilds the command actually WROTE (sed -i, redirects, copy destinations), so a read-only `sed -n` or `cat` costs one fast exit.",
   "hooks": {
     "SessionStart": [
       {
@@ -81,16 +81,37 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit",
+        "matcher": "Write",
         "hooks": [
           {
             "type": "command",
+            "if": "Write(*.ebuild)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
             "args": [],
             "statusMessage": "Linting ebuild…"
           },
           {
             "type": "command",
+            "if": "Write(*.ebuild)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(*.ebuild)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Edit(*.ebuild)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
             "args": [],
             "statusMessage": "Checking Manifest freshness…"
@@ -123,6 +144,41 @@
           },
           {
             "type": "command",
+            "if": "Bash(cat *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(tee *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(perl *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(git mv *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(pycargoebuild *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/quick-lint.sh",
+            "args": [],
+            "statusMessage": "Linting ebuild…"
+          },
+          {
+            "type": "command",
             "if": "Bash(cp *)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
             "args": [],
@@ -138,6 +194,41 @@
           {
             "type": "command",
             "if": "Bash(sed *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(cat *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(tee *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(perl *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(git mv *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
+            "args": [],
+            "statusMessage": "Checking Manifest freshness…"
+          },
+          {
+            "type": "command",
+            "if": "Bash(pycargoebuild *)",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-reminder.sh",
             "args": [],
             "statusMessage": "Checking Manifest freshness…"
@@ -160,13 +251,12 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "ebuild-creator",
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/ebuild-creator-validate.sh",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/manifest-stale-check.sh",
             "args": [],
-            "statusMessage": "Verifying created package…"
+            "statusMessage": "Checking the subagent's Manifests…"
           }
         ]
       }

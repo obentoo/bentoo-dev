@@ -133,24 +133,24 @@
   },
   {
     "hook": "safety-rm-check",
-    "name": "deny-rm-only-ebuild",
-    "scenario": "Package directory contains exactly one *.ebuild; an `rm <path>.ebuild` is attempted via the Bash tool.",
+    "name": "ask-rm-last-ebuild",
+    "scenario": "Package directory contains exactly one *.ebuild; `rm <path>.ebuild` or `git rm` of it is attempted via the Bash tool (also from another directory via `cd` or `git -C`).",
     "assertions": [
-      "Hook stdout contains hookSpecificOutput.permissionDecision = \"deny\"",
-      "permissionDecisionReason mentions 'only .ebuild' and the package directory",
-      "Exit code 0 (canonical PreToolUse hook contract)",
-      "No file is removed"
+      "Hook stdout contains hookSpecificOutput.permissionDecision = \"ask\" (a deliberate package drop is legitimate; the hook never denies)",
+      "permissionDecisionReason names <cat>/<pkg> and says it would be left with no ebuild (English under LANG=C; other locales read scripts/lib/i18n.sh)",
+      "Exit code 0",
+      "Removal proceeds only after user confirmation"
     ]
   },
   {
     "hook": "safety-rm-check",
-    "name": "ask-rm-orphan-dist",
-    "scenario": "Package has two *.ebuild files; Manifest still references a DIST tied to the version being removed.",
+    "name": "allow-rm-single-old-version",
+    "scenario": "Package has two *.ebuild files; `git rm` of the older one is attempted while the Manifest still carries its DIST line (46 such prompts in the mined sessions were deliberate single-version removals).",
     "assertions": [
-      "Hook stdout contains hookSpecificOutput.permissionDecision = \"ask\" (NOT \"defer\")",
-      "permissionDecisionReason mentions 'orphan DIST entries' (English locale; other locales read the scripts/lib/i18n.sh catalog)",
-      "Exit code 0",
-      "Removal can proceed only after user confirmation"
+      "Hook prints nothing (allow)",
+      "A glob such as `rm foo-0.*.ebuild` that leaves a newer version is also allowed",
+      "A glob that would leave no ebuild asks",
+      "Exit code 0"
     ]
   },
   {
@@ -184,12 +184,12 @@
     ]
   },
   {
-    "hook": "ebuild-creator-validate",
-    "name": "subagent-stop-block-incomplete-package",
-    "scenario": "ebuild-creator subagent finishes but the new package directory is missing metadata.xml.",
+    "hook": "manifest-stale-check",
+    "name": "stop-block-package-without-metadata",
+    "scenario": "A package directory written this turn (inline create) has its ebuild and Manifest but no metadata.xml.",
     "assertions": [
       "Hook stdout contains {\"decision\":\"block\", ...}",
-      "reason mentions 'missing: metadata.xml'",
+      "reason names <cat>/<pkg> and says 'no metadata.xml'",
       "Exit code 0",
       "stop_hook_active=true short-circuits the hook"
     ]
@@ -222,10 +222,10 @@
   {
     "hook": "quick-lint",
     "name": "lint-fires-on-bash-cp",
-    "scenario": "PostToolUse payload for `Bash(cp old.ebuild new.ebuild)`. A Bash payload carries tool_input.command, never tool_input.file_path — and this is the ebuild-bumper's Step 2, so a hook reading only file_path covers nothing.",
+    "scenario": "PostToolUse payload for `Bash(cp old.ebuild new.ebuild)`. A Bash payload carries tool_input.command, never tool_input.file_path — and this is Step 2 of the bump procedure, so a hook reading only file_path covers nothing.",
     "assertions": [
       "Targets are parsed out of tool_input.command, not tool_input.file_path",
-      "Both the source and the destination .ebuild are linted",
+      "Only what the command WROTE is linted: the cp destination, not the source",
       "Findings surface as hookSpecificOutput.additionalContext",
       "Exit code 0 (PostToolUse cannot block)"
     ]
@@ -261,24 +261,23 @@
     ]
   },
   {
-    "hook": "ebuild-creator-validate",
-    "name": "inconclusive-is-not-a-pass",
-    "scenario": "SubagentStop fires but no package under the searched roots was modified in the last 5 minutes.",
+    "hook": "manifest-stale-check",
+    "name": "only-this-threads-writes",
+    "scenario": "Another session (different session_id), or a still-running subagent (agent_id set), wrote a bump whose Manifest is not regenerated yet.",
     "assertions": [
-      "Output must NOT claim 'validation passed'",
-      "additionalContext states the run was INCONCLUSIVE and that 0 packages were examined",
-      "The subagent's cwd (its worktree under `isolation: worktree`) is searched in addition to the cached overlay root",
+      "Main-thread Stop of this session emits nothing",
+      "SubagentStop for that agent_id blocks naming the ebuild",
       "Exit code 0"
     ]
   },
   {
     "hook": "manifest-stale-check",
-    "name": "scoped-and-batched",
-    "scenario": "Stop hook runs at the end of a turn inside a large overlay (hundreds of ebuilds).",
+    "name": "no-tree-walk",
+    "scenario": "Stop hook runs at the end of a turn inside a large overlay (hundreds of ebuilds) where this thread wrote nothing.",
     "assertions": [
-      "The walk is scoped to the overlay root resolved from the session cache",
-      "Result is identical to an unscoped walk (same stale packages reported)",
-      "thin-manifests overlays report only genuinely missing Manifests",
+      "No file under the overlay is read: the candidates are this thread's touched-ebuild set only",
+      "An untracked incomplete package another session left in the tree does not block",
+      "Packages under worktrees/ or .drafts/ of other sessions do not block",
       "stop_hook_active short-circuits the run"
     ]
   },
@@ -291,6 +290,142 @@
       "profiles/package.mask is NOT included by default",
       "--full includes layout.conf and package.mask verbatim",
       "Falls back to a live detect-overlay.sh run when the cache does not cover the cwd"
+    ]
+  },
+  {
+    "hook": "safety-rm-check",
+    "name": "allow-rm-rf-temp-dirs",
+    "scenario": "`rm -rf` of temp and build directories: /tmp/<x>/moz/t, $PORTAGE_TMPDIR, /var/tmp/portage/<cat>/<pkg>-<ver> (which holds build-info/<pkg>.ebuild), and a package's files/ dir (49 prompts in the mined sessions).",
+    "assertions": [
+      "Hook prints nothing for every command",
+      "A recursive rm of a whole overlay package dir still asks",
+      "A recursive rm of a clean git overlay checkout is allowed; a dirty one asks",
+      "Exit code 0"
+    ]
+  },
+  {
+    "hook": "manifest-reminder",
+    "name": "no-reminder-on-reads",
+    "scenario": "A freshly written foo-1.5.ebuild with no DIST entry, then `sed -n 1,20p foo-1.5.ebuild`, `grep … foo-1.5.ebuild && cp /tmp/a /tmp/b`, and an Edit that changes only RDEPEND (386 + 337 + 44 false reminders in the mined sessions).",
+    "assertions": [
+      "No additionalContext is emitted for any of the three",
+      "The Stop hook does not block for the RDEPEND-only Edit",
+      "`sed -i`, `cat > foo-1.5.ebuild`, `git mv` and an Edit of SRC_URI (or a variable it expands) do fire"
+    ]
+  },
+  {
+    "hook": "manifest-reminder",
+    "name": "pkgdev-explicit-target",
+    "scenario": "A bump via `cp foo-1.0.ebuild foo-1.1.ebuild` in a thin-manifests overlay, pkgdev on PATH.",
+    "assertions": [
+      "The reminder says the Manifest has no DIST entry for the package",
+      "The suggested command is `cd <overlay-root> && pkgdev manifest <cat>/<pkg>`, never a bare `pkgdev manifest`",
+      "Without pkgdev it suggests `ebuild <abs-path> manifest`"
+    ]
+  },
+  {
+    "hook": "quick-lint",
+    "name": "eclass-aware-no-false-errors",
+    "scenario": "Ebuilds whose src_prepare calls cmake_src_prepare / distutils-r1_src_prepare / xdg_src_prepare; one inheriting kernel-build (SLOT/LICENSE from kernel-install); one with SLOT only inside an if/else; one with `[[ … ]] && SLOT=…` and `LICENSE+=`.",
+    "assertions": [
+      "No 'src_prepare() overridden' error for any eclass *_src_prepare call",
+      "No 'Missing SLOT' / 'Missing LICENSE' error for any of them",
+      "A src_prepare with only eapply still errors",
+      "MY_SLOT= alone still reports Missing SLOT"
+    ]
+  },
+  {
+    "hook": "quick-lint",
+    "name": "pinned-partner-warning",
+    "scenario": "media-libs/mesa-26.1.0 has BDEPEND=\"~media-libs/mesa_clc-${PV}\" while the overlay carries only mesa_clc-26.0.0; virtual/dist-kernel lists `|| ( ~sys-kernel/a-${PV} ~sys-kernel/b-${PV} )`.",
+    "assertions": [
+      "A WARNING names the missing partner and says to bump it together",
+      "No warning once mesa_clc-26.1.0 exists, or when only ::gentoo carries the partner at that version",
+      "The any-of group warns only when no alternative exists",
+      "Live (9999) ebuilds are exempt"
+    ]
+  },
+  {
+    "monitor": "pkgcheck-watch",
+    "name": "opt-in-and-mirrored",
+    "scenario": "The monitor starts in a session whose overlay is a writable git checkout.",
+    "assertions": [
+      "With pkgcheck_watch unset or false it exits at once and prints nothing",
+      "With pkgcheck_watch=true (env or settings.json pluginConfigs) it scans",
+      "The scan runs in ${CLAUDE_PLUGIN_DATA}/pkgcheck-mirror, never in the checkout",
+      "The checkout's metadata/md5-cache is untouched"
+    ]
+  },
+  {
+    "script": "egencache-checkout",
+    "name": "scoped-md5-cache",
+    "scenario": "`egencache-checkout.sh --revert <checkout> dev-util/foo` in an overlay whose repos.conf points at /var/db/repos/<name> and whose host profile lives there.",
+    "assertions": [
+      "egencache gets --config-root <private> and a complete --repositories-configuration (master included) with location = <checkout>",
+      "Only dev-util/foo is passed as a target",
+      "Out-of-scope md5-cache rewrites are listed and reverted; files already dirty before the run are left alone",
+      "An egencache error printed with exit 0 makes the script fail"
+    ]
+  },
+  {
+    "script": "prove-build",
+    "name": "unprivileged-proof-verdict",
+    "scenario": "`prove-build.sh <ebuild> --until=install --path /opt/newer-tool/bin` without root.",
+    "assertions": [
+      "A private PORTAGE_CONFIGROOT is used: make.conf and repos.conf are real files, FEATURES carries -userpriv -usersandbox … unprivileged, PORTAGE_INST_UID is the caller's",
+      "The extra PATH reaches the ebuild through the private bashrc",
+      "`ebuild … clean install` runs; nothing is merged",
+      "The last line is `VERDICT: PASS — STOPPED AT install — not merged` or `VERDICT: FAIL in <phase> …`",
+      "A --until=compile PASS says src_install was not run"
+    ]
+  },
+  {
+    "script": "refresh-crates",
+    "name": "stale-crates-after-bump",
+    "scenario": "A Rust bump copied CRATES from the previous version; the new Cargo.lock adds seccompiler@0.5.0 and moves serde to 1.0.200.",
+    "assertions": [
+      "Only the main tarball is downloaded (GET), never the crates",
+      "Missing and extra name@version entries are listed; exit 3",
+      "--apply runs `pycargoebuild -i <ebuild> <extracted-dir>` with a custom WGETRC, then re-checks",
+      "Without pycargoebuild it prints manual instructions and exits 3"
+    ]
+  },
+  {
+    "script": "verify-distfile",
+    "name": "geo-redirect-404",
+    "scenario": "The only SRC_URI geo-redirects some users to a mirror that 404s; a HEAD request returns 200.",
+    "assertions": [
+      "Every URI is fetched with GET; HEAD is never used",
+      "The report shows `FAIL HTTP 404  <uri> -> <final-url>`",
+      "A same-size different-bytes copy is a BLAKE2B mismatch, not a pass",
+      "Fallback URIs are suggested, including the distfiles.gentoo.org filename-hash path",
+      "Exit 1 when no URI matches the Manifest"
+    ]
+  },
+  {
+    "skill": "bentoo",
+    "intent": "compat",
+    "name": "add-python-target",
+    "prompt": "Add python3_15 to PYTHON_COMPAT of every dev-python package in the overlay",
+    "assertions": [
+      "The compat intent is chosen and references/compat.md is read",
+      "Candidates are enumerated with brace ranges expanded before deciding a target is absent",
+      "Dependencies are checked first (pretend-resolve.sh --target python3_15 on them); packages blocked by a dependency are reported, not edited",
+      "Edits go bottom-up and keep the brace form (python3_{12..14} -> python3_{12..15})",
+      "No Manifest run is attempted for a PYTHON_COMPAT-only change",
+      "The report lists package, old/new PYTHON_COMPAT and resolver verdict, plus blockers"
+    ]
+  },
+  {
+    "skill": "bentoo",
+    "intent": "bump",
+    "name": "rust-bump-refreshes-crates",
+    "prompt": "Bump app-misc/rtool (a Rust package) from 2.0 to 2.1",
+    "assertions": [
+      "refresh-crates.sh runs on the new ebuild before the Manifest step",
+      "CRATES is regenerated with pycargoebuild against the extracted 2.1 source, not copied from 2.0",
+      "The Manifest is refreshed with `cd <overlay> && pkgdev manifest app-misc/rtool`",
+      "md5-cache (if present) is refreshed with egencache-checkout.sh --revert"
     ]
   }
 ]
