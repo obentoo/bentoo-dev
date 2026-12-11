@@ -14,9 +14,20 @@
 #                 (in place: CRATES, GIT_CRATES and crate LICENSE+= only),
 #                 then re-check. Needs the EXTRACTED source dir, which is why
 #                 this script unpacks it; pycargoebuild cannot read a tarball.
+#                 A virtual workspace root (`[workspace]`, no `[package]`) is
+#                 refused by pycargoebuild, so it runs on one member: the one
+#                 named ${PN}, else one building a binary the ebuild installs,
+#                 else the first listed member.
 #
-# Only the main source tarball is fetched (GET), never the crates: the stale
-# list is exactly what cannot be trusted. Nothing is merged or built.
+# Only the main source tarball is fetched (GET) and unpacked, never the crates
+# or GIT_CRATES archives: the stale list is exactly what cannot be trusted.
+# "Main" = the only source archive left after dropping crate, GIT_CRATES
+# (.gh/.gl.tar.gz, or named after a GIT_CRATES commit) and vendor/deps
+# archives, else the one named ${P}.*, else the one named ${PN}-*; anything
+# else is refused (use --srcdir). The Cargo.lock compared is the one nearest
+# the source root; a tie is broken by a directory the ebuild names, then by a
+# Cargo.toml naming ${PN} or an installed binary, else refused. The choice and
+# its reason are printed. Nothing is merged or built.
 #
 # Exit: 0 up to date (or refreshed), 3 stale / new vendor tarball needed,
 #       1 error, 2 usage or not a Cargo/Go ebuild.
@@ -26,7 +37,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/portage-root.sh
 . "$SELF_DIR/lib/portage-root.sh"
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 APPLY=0 SRCDIR="" EB=""
 while (( $# )); do
@@ -44,6 +55,9 @@ while (( $# )); do
 done
 [[ -n "$EB" && -f "$EB" && "$EB" == *.ebuild ]] || usage 2
 EB=$(realpath -- "$EB")
+PN=$(basename -- "$(dirname -- "$EB")")
+P=$(basename -- "$EB" .ebuild); P=${P%-r[0-9]*}
+PV=${P#"$PN"-}
 
 INHERITS=$(sed -nE 's/^[[:space:]]*inherit[[:space:]]+//p' "$EB" | tr '\n' ' ')
 KIND=""
@@ -54,11 +68,25 @@ KIND=""
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bentoo-dev-crates.XXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT
 
-# fetch_and_unpack <ebuild> <dest> -> extracts the ebuild's main source
-# tarball(s) into <dest>. "Main" = every distfile that is not a crate, a crate
-# tarball, or a vendor/deps tarball.
+# git_commits <ebuild> -> the commits of its GIT_CRATES, one per line
+git_commits() {
+    sed -n '/^declare -A GIT_CRATES=(/,/^)/p' "$1" | grep -oE '[0-9a-f]{40}' | sort -u || true
+}
+# names_commit <name> <commits> -> 0 when <name> contains one of <commits>
+names_commit() {
+    local c
+    while IFS= read -r c; do
+        [[ -n "$c" && "$1" == *"$c"* ]] && return 0
+    done <<<"$2"
+    return 1
+}
+
+# fetch_and_unpack <ebuild> <dest> -> downloads (GET, when missing) and
+# extracts the ebuild's MAIN source archive into <dest>; see the header for
+# how "main" is chosen. Every other distfile is left alone.
 fetch_and_unpack() {
-    local eb="$1" dest="$2" map="$WORK/map.$RANDOM" distdir root f uri got
+    local eb="$1" dest="$2" map="$WORK/map.$RANDOM" distdir root f uri pn p commits main="" why="" skipped=0
+    local cands=() hits=()
     if [[ -n "${BENTOO_DEV_FETCHMAP_FILE:-}" ]]; then
         cp -- "$BENTOO_DEV_FETCHMAP_FILE" "$map"
         distdir="${PR_DISTDIR:-$WORK/distfiles}"
@@ -69,28 +97,54 @@ fetch_and_unpack() {
         distdir=$(sed -nE 's/^DISTDIR="(.*)"$/\1/p' "$cr/etc/portage/make.conf")
         PORTAGE_CONFIGROOT="$cr" python3 -I "$SELF_DIR/lib/fetchmap.py" "$eb" > "$map" || return 1
     fi
-    mkdir -p "$distdir" "$dest"
-    got=0
+    pn=$(basename -- "$(dirname -- "$eb")")
+    p=$(basename -- "$eb" .ebuild); p=${p%-r[0-9]*}
+    commits=$(git_commits "$eb")
     while IFS= read -r f; do
-        [[ -f "$distdir/$f" && -s "$distdir/$f" ]] || {
-            uri=$(awk -v f="$f" '$1 == f { print $2; exit }' "$map")
-            echo "refresh-crates: GET $uri" >&2
-            if ! curl -sSfL --max-time 900 -o "$distdir/$f.part" -- "$uri"; then
-                rm -f -- "$distdir/$f.part"
-                echo "refresh-crates: download failed: $uri" >&2
-                return 1
-            fi
-            mv -f -- "$distdir/$f.part" "$distdir/$f"
-        }
-        case "$f" in
-            *.tar*|*.tgz|*.tbz2|*.txz) tar -xf "$distdir/$f" -C "$dest" ;;
-            *.zip) (cd "$dest" && unzip -q "$distdir/$f") ;;
-            *) continue ;;
-        esac
-        got=1
-    done < <(cut -d' ' -f1 "$map" | awk '!s[$0]++' \
-        | grep -vE '\.crate$|-crates\.tar|-vendor\.tar|-deps\.tar|-modcache\.tar' || true)
-    (( got )) || { echo "refresh-crates: no main source tarball in SRC_URI" >&2; return 1; }
+        case "$f" in *.tar*|*.tgz|*.tbz2|*.txz|*.zip) ;; *) continue ;; esac
+        if [[ "$f" =~ -crates\.tar|-vendor\.tar|-deps\.tar|-modcache\.tar|\.g[hl]\.tar\.gz$ ]] \
+            || names_commit "$f" "$commits"; then
+            skipped=$((skipped + 1))
+            continue
+        fi
+        cands+=("$f")
+    done < <(cut -d' ' -f1 "$map" | awk '!s[$0]++')
+    if (( ${#cands[@]} == 0 )); then
+        echo "refresh-crates: no main source tarball in SRC_URI" >&2
+        return 1
+    elif (( ${#cands[@]} == 1 )); then
+        main=${cands[0]} why="the only source archive"
+    else
+        for f in "${cands[@]}"; do [[ "$f" == "$p".* ]] && hits+=("$f"); done
+        if (( ${#hits[@]} == 1 )); then
+            main=${hits[0]} why="named \${P}"
+        else
+            hits=()
+            for f in "${cands[@]}"; do [[ "$f" == "$pn"-* ]] && hits+=("$f"); done
+            (( ${#hits[@]} == 1 )) && main=${hits[0]} why="named \${PN}-*"
+        fi
+    fi
+    if [[ -z "$main" ]]; then
+        echo "refresh-crates: cannot tell the main source tarball of $(basename -- "$eb") among: ${cands[*]}" >&2
+        echo "  extract the one that unpacks to \${S} and pass it with --srcdir" >&2
+        return 1
+    fi
+    echo "refresh-crates: main tarball: $main ($why; $((${#cands[@]} - 1)) other source archive(s), $skipped crate/GIT_CRATES/vendor archive(s) not unpacked)"
+    mkdir -p "$distdir" "$dest"
+    [[ -f "$distdir/$main" && -s "$distdir/$main" ]] || {
+        uri=$(awk -v f="$main" '$1 == f { print $2; exit }' "$map")
+        echo "refresh-crates: GET $uri" >&2
+        if ! curl -sSfL --max-time 900 -o "$distdir/$main.part" -- "$uri"; then
+            rm -f -- "${distdir:?}/${main:?}.part"
+            echo "refresh-crates: download failed: $uri" >&2
+            return 1
+        fi
+        mv -f -- "$distdir/$main.part" "$distdir/$main"
+    }
+    case "$main" in
+        *.zip) (cd "$dest" && unzip -q "$distdir/$main") ;;
+        *) tar -xf "$distdir/$main" -C "$dest" ;;
+    esac
 }
 
 if [[ -z "$SRCDIR" ]]; then
@@ -124,10 +178,69 @@ crates_of_ebuild() {
         | grep -oE '[A-Za-z0-9_-]+@[0-9][A-Za-z0-9.+_-]*' | sort -u
 }
 
+# BINS: binaries the ebuild installs (`dobin .../NAME`, `newbin .../NAME …`)
+BINS=()
+while IFS= read -r b; do [[ -n "$b" ]] && BINS+=("$b"); done < <(
+    grep -oE '(dobin|newbin)[[:space:]]+[^[:space:]]*/[A-Za-z0-9_.+-]+' "$EB" | sed -E 's#.*/##' | awk '!s[$0]++' || true)
+
+# toml_names <Cargo.toml> -> package and [[bin]] names, one per line
+toml_names() {
+    python3 -I "$SELF_DIR/lib/cargo_pick.py" names "$1" 2>/dev/null || true
+}
+
+# pick_lock -> sets LOCK to the Cargo.lock to compare with and prints which
+# one and why. Locks inside a GIT_CRATES checkout or a vendor dir never count.
+pick_lock() {
+    local commits l d min=99 all=() tied=() hits=() why rel n b
+    commits=$(git_commits "$EB")
+    while IFS= read -r l; do
+        [[ "$l" == */vendor/* || "$l" == */cargo_home/* || "$l" == */.cargo/* ]] && continue
+        names_commit "${l#"$SRCDIR"}" "$commits" && continue
+        all+=("$l")
+    done < <(find "$SRCDIR" -maxdepth 6 -name Cargo.lock -type f 2>/dev/null | sort)
+    (( ${#all[@]} > 0 )) || { echo "refresh-crates: no Cargo.lock in $SRCDIR"; return 1; }
+    for l in "${all[@]}"; do
+        d=$(tr -cd / <<<"${l#"$SRCDIR"}" | wc -c)
+        if (( d < min )); then min=$d tied=("$l"); elif (( d == min )); then tied+=("$l"); fi
+    done
+    if (( ${#tied[@]} == 1 )); then
+        LOCK=${tied[0]}
+        if (( ${#all[@]} == 1 )); then why="the only one"; else why="nearest the source root"; fi
+    else
+        # Same depth: a directory the ebuild names (pushd rustlib, …) wins.
+        for l in "${tied[@]}"; do
+            rel=$(basename -- "$(dirname -- "$l")")
+            grep -qwF -- "$rel" "$EB" && hits+=("$l")
+        done
+        if (( ${#hits[@]} == 1 )); then
+            LOCK=${hits[0]} why="its directory $(basename -- "$(dirname -- "${hits[0]}")") is named in the ebuild"
+        else
+            hits=()
+            for l in "${tied[@]}"; do
+                n=$(toml_names "$(dirname -- "$l")/Cargo.toml")
+                for b in "$PN" ${BINS[@]+"${BINS[@]}"}; do
+                    grep -qxF -- "$b" <<<"$n" && { hits+=("$l"); break; }
+                done
+            done
+            if (( ${#hits[@]} == 1 )); then
+                LOCK=${hits[0]} why="its Cargo.toml builds \${PN} or an installed binary"
+            else
+                echo "refresh-crates: several Cargo.lock at the same depth, none clearly the package's:"
+                printf '  %s\n' "${tied[@]#"$SRCDIR"/}"
+                echo "  pass --srcdir pointing at the directory whose Cargo.lock the ebuild builds"
+                return 1
+            fi
+        fi
+    fi
+    echo "refresh-crates: Cargo.lock: ${LOCK#"$SRCDIR"/} ($why)"
+    if (( ${#all[@]} > 1 )); then
+        echo "  other Cargo.lock ignored ($(( ${#all[@]} - 1 ))):"
+        for l in "${all[@]}"; do [[ "$l" == "$LOCK" ]] || echo "    ${l#"$SRCDIR"/}"; done | head -10
+    fi
+}
+
 check_rust() {
-    local lock missing extra gitmiss repo commit
-    lock=$(topmost Cargo.lock "$SRCDIR")
-    [[ -n "$lock" ]] || { echo "refresh-crates: no Cargo.lock in $SRCDIR"; return 1; }
+    local lock="$LOCK" missing extra gitmiss repo commit
     if ! grep -qE '^CRATES="' "$EB"; then
         if grep -qE -- '-crates\.tar' "$EB"; then
             echo "refresh-crates: $(basename -- "$EB") ships a crate TARBALL, not CRATES:"
@@ -144,7 +257,6 @@ check_rust() {
         [[ -n "$repo" ]] || continue
         grep -qF -- "${commit:0:12}" "$EB" || gitmiss+="  ${repo} @ ${commit}"$'\n'
     done < <(git_sources_of_lock "$lock")
-    echo "refresh-crates: Cargo.lock: ${lock#"$SRCDIR"/}"
     echo "  lock: $(crates_of_lock "$lock" | wc -l) registry crate(s); CRATES: $(crates_of_ebuild "$EB" | wc -l)"
     if [[ -z "$missing" && -z "$extra" && -z "$gitmiss" ]]; then
         echo "VERDICT: UP TO DATE — CRATES matches Cargo.lock"
@@ -158,6 +270,8 @@ check_rust() {
 }
 
 if [[ "$KIND" == rust ]]; then
+    LOCK=""
+    pick_lock || exit 1
     rc=0
     check_rust || rc=$?
     (( rc == 3 )) || exit "$rc"
@@ -171,14 +285,27 @@ if [[ "$KIND" == rust ]]; then
         echo "  name@version lines above to CRATES (ASCII order), drop the extra ones, then refresh the Manifest."
         exit 3
     fi
-    lockdir=$(dirname -- "$(topmost Cargo.lock "$SRCDIR")")
+    pcedir=$(dirname -- "$LOCK")
+    # pycargoebuild refuses a virtual workspace root ("Please run
+    # pycargoebuild in one of its members"); the member still uses the root's
+    # Cargo.lock.
+    if [[ -f "$pcedir/Cargo.toml" ]]; then
+        mrc=0
+        member=$(python3 -I "$SELF_DIR/lib/cargo_pick.py" member "$pcedir" "$PN" ${BINS[@]+"${BINS[@]}"}) || mrc=$?
+        case "$mrc" in
+            0) echo "refresh-crates: ${pcedir#"$SRCDIR"/} is a workspace root; using member ${member%%$'\t'*} (${member#*$'\t'})"
+               pcedir="$pcedir/${member%%$'\t'*}" ;;
+            3) ;;
+            *) echo "refresh-crates: ${pcedir#"$SRCDIR"/}/Cargo.toml is a workspace root with no usable member" >&2; exit 1 ;;
+        esac
+    fi
     # crates.io answers 403 to wget's default User-Agent, and the failed
     # request leaves a 0-byte .crate behind that later runs trust.
     printf 'user_agent = pycargoebuild (bentoo-dev refresh-crates)\n' > "$WORK/wgetrc"
     PCE=("$PCE_BIN" -M -i "$EB")
     [[ -n "${PR_DISTDIR:-}" ]] && PCE+=(-d "$PR_DISTDIR")
-    echo "refresh-crates: ${PCE[*]} $lockdir"
-    WGETRC="$WORK/wgetrc" "${PCE[@]}" "$lockdir" || { echo "refresh-crates: pycargoebuild failed" >&2; exit 1; }
+    echo "refresh-crates: ${PCE[*]} $pcedir"
+    WGETRC="$WORK/wgetrc" "${PCE[@]}" "$pcedir" || { echo "refresh-crates: pycargoebuild failed" >&2; exit 1; }
     rc=0
     check_rust || rc=$?
     (( rc == 0 )) && echo "refresh-crates: now refresh the Manifest: cd <overlay> && pkgdev manifest <cat/pkg>"
@@ -212,10 +339,7 @@ go_requires() {
 }
 # A vendor tarball already in the distdir can be checked directly: every
 # go.mod require must appear in its vendor/modules.txt.
-base=$(basename -- "$EB" .ebuild)
-pn=$(basename -- "$(dirname -- "$EB")")
-pv=${base#"$pn"-}; pv=${pv%-r[0-9]*}
-depsfile=${DEPS//"\${P}"/$pn-$pv}; depsfile=${depsfile//"\${PN}"/$pn}; depsfile=${depsfile//"\${PV}"/$pv}
+depsfile=${DEPS//"\${P}"/$P}; depsfile=${depsfile//"\${PN}"/$PN}; depsfile=${depsfile//"\${PV}"/$PV}
 for dd in "${PR_DISTDIR:-}" "$(portageq envvar DISTDIR 2>/dev/null || true)"; do
     [[ -n "$dd" && -f "$dd/$depsfile" && "$depsfile" == *-vendor.tar* ]] || continue
     modtxt=$(tar -xOf "$dd/$depsfile" --wildcards '*vendor/modules.txt' 2>/dev/null || true)

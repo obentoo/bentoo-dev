@@ -131,3 +131,111 @@ lock() {
     run "$SCRIPTS/refresh-crates.sh" "$OV/dev-util/foo/foo-1.0.ebuild"
     [ "$status" -eq 2 ]
 }
+
+# Regression shapes from app-editors/zed-1.32.0 and net-vpn/obscura (2026-12-10):
+# a GIT_CRATES archive sorted before the main one and its Cargo.lock was used.
+COMMIT=4c129667ce56611becdc82de6e28218c80e2e88f
+
+# git_crates_ebuild -> adds a GIT_CRATES entry for $COMMIT to $EB
+git_crates_ebuild() {
+    sed -i "/^inherit cargo/i declare -A GIT_CRATES=(\n\t[alacritty_terminal]='https://github.com/x/alacritty;$COMMIT;alacritty-%commit%/alacritty_terminal'\n)" "$EB"
+}
+
+@test "fetch: a GIT_CRATES archive is never taken for the main tarball or its lock" {
+    git_crates_ebuild
+    d="$BATS_TEST_TMPDIR/dist"; g="$BATS_TEST_TMPDIR/g/alacritty-$COMMIT"; mkdir -p "$d" "$g"
+    printf '[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' > "$g/Cargo.lock"
+    tar -C "$BATS_TEST_TMPDIR/g" -czf "$d/alacritty-$COMMIT.gh.tar.gz" "alacritty-$COMMIT"
+    tar -C "$BATS_TEST_TMPDIR/src" -czf "$d/rtool-2.0.tar.gz" rtool-2.0
+    printf 'x\n' > "$BATS_TEST_TMPDIR/assets.txt"; tar -C "$BATS_TEST_TMPDIR" -czf "$d/aaa-assets-1.tar.gz" assets.txt
+    printf '%s\n' "aaa-assets-1.tar.gz https://example.org/a.tar.gz" \
+        "alacritty-$COMMIT.gh.tar.gz https://github.com/x/alacritty/archive/$COMMIT.tar.gz" \
+        "rtool-2.0.tar.gz https://example.org/rtool-2.0.tar.gz" > "$BATS_TEST_TMPDIR/map"
+    stub curl "exit 22"
+    BENTOO_DEV_FETCHMAP_FILE="$BATS_TEST_TMPDIR/map" run "$SCRIPTS/refresh-crates.sh" --distdir "$d" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"main tarball: rtool-2.0.tar.gz (named \${P}; 1 other source archive(s), 1 crate/GIT_CRATES/vendor archive(s) not unpacked)"* ]]
+    [[ "$output" == *"Cargo.lock: rtool-2.0/Cargo.lock (the only one)"* ]]
+    [[ "${lines[-1]}" == "VERDICT: UP TO DATE"* ]]
+}
+
+@test "fetch: several possible main tarballs fail loudly instead of guessing" {
+    d="$BATS_TEST_TMPDIR/dist"; mkdir -p "$d"
+    printf 'x\n' > "$BATS_TEST_TMPDIR/f"
+    tar -C "$BATS_TEST_TMPDIR" -czf "$d/one-1.tar.gz" f; cp "$d/one-1.tar.gz" "$d/two-1.tar.gz"
+    printf '%s\n' "one-1.tar.gz https://example.org/1" "two-1.tar.gz https://example.org/2" > "$BATS_TEST_TMPDIR/map"
+    BENTOO_DEV_FETCHMAP_FILE="$BATS_TEST_TMPDIR/map" run "$SCRIPTS/refresh-crates.sh" --distdir "$d" "$EB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot tell the main source tarball of rtool-2.0.ebuild among: one-1.tar.gz two-1.tar.gz"* ]]
+}
+
+@test "--srcdir: a GIT_CRATES checkout next to the source is skipped" {
+    git_crates_ebuild
+    g="$BATS_TEST_TMPDIR/src/alacritty-$COMMIT"; mkdir -p "$g"
+    printf '[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' > "$g/Cargo.lock"
+    run "$SCRIPTS/refresh-crates.sh" --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Cargo.lock: rtool-2.0/Cargo.lock (the only one)"* ]]
+}
+
+@test "same-depth locks: the directory the ebuild names wins; otherwise refuse" {
+    # obscura shape: rustlib/ and xtask/ each hold a lock, the ebuild pushd's rustlib.
+    mkdir -p "$SRC/rustlib" "$SRC/xtask"
+    mv "$SRC/Cargo.lock" "$SRC/rustlib/Cargo.lock"
+    printf '[[package]]\nname = "xtask"\nversion = "0.1.0"\n' > "$SRC/xtask/Cargo.lock"
+    printf '\nsrc_compile() {\n\tpushd rustlib >/dev/null || die\n}\n' >> "$EB"
+    run "$SCRIPTS/refresh-crates.sh" --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Cargo.lock: rtool-2.0/rustlib/Cargo.lock (its directory rustlib is named in the ebuild)"* ]]
+    [[ "$output" == *"other Cargo.lock ignored (1)"*"rtool-2.0/xtask/Cargo.lock"* ]]
+    sed -i 's/pushd rustlib/pushd elsewhere/' "$EB"
+    run "$SCRIPTS/refresh-crates.sh" --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"several Cargo.lock at the same depth"* ]]
+    # A Cargo.toml naming PN breaks the tie too.
+    printf '[package]\nname = "rtool"\nversion = "2.0.0"\n' > "$SRC/rustlib/Cargo.toml"
+    run "$SCRIPTS/refresh-crates.sh" --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rustlib/Cargo.lock (its Cargo.toml builds \${PN} or an installed binary)"* ]]
+}
+
+# workspace <member>... -> a virtual manifest at $SRC listing crates/*, one
+# crate per argument given as dir:package[:bin]
+workspace() {
+    printf '[workspace]\nresolver = "2"\nmembers = [\n    "crates/*",\n]\n' > "$SRC/Cargo.toml"
+    local m dir pkg bin
+    for m; do
+        IFS=: read -r dir pkg bin <<<"$m"
+        mkdir -p "$SRC/crates/$dir"
+        printf '[package]\nname = "%s"\nversion = "0.1.0"\n' "$pkg" > "$SRC/crates/$dir/Cargo.toml"
+        [[ -z "$bin" ]] || printf '\n[[bin]]\nname = "%s"\n' "$bin" >> "$SRC/crates/$dir/Cargo.toml"
+    done
+    stub pycargoebuild \
+        "printf '%s\n' \"\$@\" > '$BATS_TEST_TMPDIR/pce.args'" \
+        "sed -i 's/serde@1.0.190/serde@1.0.200/' '$EB'"
+}
+
+@test "--apply on a workspace root runs pycargoebuild on the member named PN" {
+    # zed shape: pycargoebuild refuses a virtual manifest.
+    lock anyhow 1.0.80 serde 1.0.200
+    workspace aaa:aaa rtool:rtool
+    run "$SCRIPTS/refresh-crates.sh" --apply --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rtool-2.0 is a workspace root; using member crates/rtool (package or directory named rtool (PN))"* ]]
+    grep -qx -- "$SRC/crates/rtool" "$BATS_TEST_TMPDIR/pce.args"
+}
+
+@test "--apply on a workspace root: else the member building an installed binary, else the first one" {
+    lock anyhow 1.0.80 serde 1.0.200
+    workspace aaa:aaa cli:rt-cli:rtcli
+    printf '\nsrc_install() {\n\tnewbin "$(cargo_target_dir)"/rtcli rtool\n}\n' >> "$EB"
+    run "$SCRIPTS/refresh-crates.sh" --apply --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"using member crates/cli (builds rtcli, a binary the ebuild installs)"* ]]
+    grep -qx -- "$SRC/crates/cli" "$BATS_TEST_TMPDIR/pce.args"
+    sed -i 's/serde@1.0.200/serde@1.0.190/; /newbin/d' "$EB"
+    run "$SCRIPTS/refresh-crates.sh" --apply --srcdir "$BATS_TEST_TMPDIR/src" "$EB"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"using member crates/aaa (first listed member"* ]]
+    grep -qx -- "$SRC/crates/aaa" "$BATS_TEST_TMPDIR/pce.args"
+}

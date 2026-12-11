@@ -7,6 +7,34 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`refresh-crates.sh` compared the wrong Cargo.lock.** It unpacked every
+  non-crate distfile, GIT_CRATES archives (`*.gh.tar.gz`) included, and took the
+  lexically first lock at the shallowest depth: for zed-1.32.0 that was
+  `alacritty-<commit>/Cargo.lock` (287 crates vs 1462), for obscura
+  `boringtun-<commit>/Cargo.lock`. Now only the main source archive is unpacked
+  (the only one left after dropping crate/GIT_CRATES/vendor archives, else the
+  one named `${P}.*`, else `${PN}-*`; anything else is refused with the
+  candidates listed). The lock is the one nearest the source root; a same-depth
+  tie goes to the directory the ebuild names (`pushd rustlib`), then to a
+  `Cargo.toml` naming `${PN}` or an installed binary, else it is refused. Locks
+  inside GIT_CRATES checkouts or `vendor/` never count. The chosen tarball and
+  lock are printed with the reason.
+- **`refresh-crates.sh --apply` failed on a Cargo workspace root**: pycargoebuild
+  refuses a virtual manifest. It now runs on a member — the one named `${PN}`,
+  else one building a binary the ebuild installs, else the first listed — and
+  prints which. New helper `scripts/lib/cargo_pick.py` (stdlib `tomllib`; the
+  TOML is parsed, never executed).
+- **`pretend-resolve.sh --target` called python-single-r1 packages
+  UNSUPPORTED.** It only set and read `PYTHON_TARGETS`; a python-single-r1
+  ebuild (e.g. libopenshot-1.3.0, `PYTHON_COMPAT=( python3_{12..15} )`) shows
+  `PYTHON_SINGLE_TARGET` instead. `--target` now also writes
+  `PYTHON_SINGLE_TARGET: -* <impl>` and USE `python`, and accepts either group.
+  When emerge prints neither, the resolved ebuild's `PYTHON_COMPAT` decides. A
+  target the profile masks is reported as `MASKED`, and a single-target ebuild
+  that lacks the target (now failing REQUIRED_USE) is still named UNSUPPORTED.
+
 ## [0.5.0] — 2026-12-05
 
 Writes run inline, the hooks are rebuilt against 234 mined sessions, five

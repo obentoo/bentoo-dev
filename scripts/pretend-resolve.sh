@@ -9,13 +9,16 @@
 #   --overlay  overlay checkout (default: the overlay containing the cwd; with
 #              none, the system repos are used unchanged)
 #   --use      a package.use line for this run only (repeatable)
-#   --target   a Python implementation, e.g. python3_15: adds
-#              `<atom> python_targets_<impl>` for every atom given. The
-#              resolver then asks for the same target on each Python
-#              dependency, and fails when one does not support it. An atom
-#              whose own PYTHON_TARGETS lacks the target (not in its
-#              PYTHON_COMPAT: emerge silently ignores the flag) is reported
-#              as UNSUPPORTED and makes the verdict UNSATISFIABLE.
+#   --target   a Python implementation, e.g. python3_15: for every atom
+#              given, enables `python_targets_<impl>` (python-r1),
+#              `PYTHON_SINGLE_TARGET: -* <impl>` (python-single-r1) and USE
+#              `python` (Python support behind a flag); flags an ebuild lacks
+#              are ignored. The resolver then asks for the same target on each
+#              Python dependency, and fails when one does not support it. An
+#              atom whose PYTHON_TARGETS / PYTHON_SINGLE_TARGET lacks the target
+#              and whose PYTHON_COMPAT lacks it too is reported as UNSUPPORTED;
+#              one whose profile masks the target as MASKED. Both make the
+#              verdict UNSATISFIABLE.
 #
 # Verdict (last line), exit status:
 #   VERDICT: RESOLVES                      0
@@ -25,10 +28,11 @@
 # Nothing is fetched, built or merged: emerge runs with --pretend.
 set -euo pipefail
 PR_PROG=pretend-resolve
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/portage-root.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/portage-root.sh"
+. "$SELF_DIR/lib/portage-root.sh"
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 OVERLAY="" TARGET=""
 USES=() ATOMS=() EXTRA=()
@@ -50,7 +54,9 @@ done
 (( ${#ATOMS[@]} > 0 )) || usage 1
 if [[ -n "$TARGET" ]]; then
     [[ "$TARGET" =~ ^(python3_[0-9]+t?|pypy3(_[0-9]+)?)$ ]] || pr_die "--target looks wrong: $TARGET (e.g. python3_15)"
-    for a in "${ATOMS[@]}"; do USES+=("$a python_targets_$TARGET"); done
+    for a in "${ATOMS[@]}"; do
+        USES+=("$a python python_targets_$TARGET" "$a PYTHON_SINGLE_TARGET: -* $TARGET")
+    done
 fi
 
 if [[ -n "$OVERLAY" ]]; then
@@ -97,25 +103,84 @@ rc=$?
 set -e
 cat "$LOG"
 echo
+# target_state <emerge line> -> on | off | masked | absent: how the line's
+# PYTHON_TARGETS / PYTHON_SINGLE_TARGET groups show $TARGET. Tokens look like
+# `python3_15`, `-python3_15`, `python3_15*`, `-python3_15%*`, `(-python3_15)`
+# (parentheses = forced or masked by the profile).
+target_state() {
+    local groups tok state=absent
+    groups=$(grep -oE '(PYTHON_TARGETS|PYTHON_SINGLE_TARGET)="[^"]*"' <<<"$1" | sed -E 's/^[A-Z_]+="//; s/"$//' || true)
+    for tok in $groups; do
+        case "${tok//[*%]/}" in
+            "$TARGET") echo on; return ;;
+            "-$TARGET") state=off ;;
+            "(-$TARGET)") [[ "$state" == off ]] || state=masked ;;
+            "($TARGET)") echo on; return ;;
+        esac
+    done
+    echo "$state"
+}
+# repo_location <repo name> -> its location in the private repos.conf
+repo_location() {
+    awk -v r="[$1]" '
+        /^\[/ { s = ($0 == r) }
+        s && /^location[[:space:]]*=/ { sub(/^location[[:space:]]*=[[:space:]]*/, ""); print; exit }' \
+        "$CR/etc/portage/repos.conf"
+}
+# compat_has_target <emerge line> -> 0 when the resolved ebuild's
+# PYTHON_COMPAT (brace ranges expanded, never executed) lists $TARGET.
+compat_has_target() {
+    local cpv repo loc cat pf eb
+    cpv=$(grep -oE '(^- |\] )[^ ]+::[^ ]+' <<<"$1" | head -1 | sed -E 's/^(- |\] )//') || return 1
+    repo=${cpv##*::}; cpv=${cpv%%::*}; cpv=${cpv%%:*}
+    cat=${cpv%%/*}; pf=${cpv#*/}
+    loc=$(repo_location "$repo")
+    [[ -n "$loc" ]] || return 1
+    # The package dir is the PF minus its version; a glob avoids parsing it.
+    eb=$(find "$loc/$cat" -mindepth 2 -maxdepth 2 -name "${pf}.ebuild" -print -quit 2>/dev/null)
+    [[ -n "$eb" ]] || return 1
+    local impls
+    impls=$("$SELF_DIR/python-compat.sh" "$eb") || return 1
+    [[ " ${impls#* } " == *" $TARGET "* ]]
+}
+# check_targets -> prints MASKED / UNSUPPORTED lines; returns 1 when any.
+# Reads both the merge list (`[ebuild ...] cpv::repo`) and emerge's "unmet
+# requirements" block (`- cpv::repo USE=...`): a python-single-r1 ebuild
+# whose PYTHON_COMPAT lacks the target fails REQUIRED_USE there instead.
+check_targets() {
+    local a cp line unsup=() masked=()
+    for a in "${ATOMS[@]}"; do
+        cp=$(sed -E 's/^[<>=~!]+//; s/:.*$//; s/\[.*$//; s/-[0-9][^/]*$//' <<<"$a")
+        line=$(grep -E "^(\[(ebuild|binary)[^]]*\]|-) ${cp//+/\\+}-[0-9][^ ]*::" "$LOG" | head -1 || true)
+        [[ -n "$line" ]] || continue
+        case "$(target_state "$line")" in
+            on) ;;
+            off) echo "pretend-resolve: note: $a lists ${TARGET} but emerge left it disabled" ;;
+            masked) masked+=("$a") ;;
+            absent)
+                # emerge printed no group naming the target. PYTHON_COMPAT of
+                # the resolved ebuild is the fallback source of truth.
+                if compat_has_target "$line"; then
+                    echo "pretend-resolve: note: emerge printed no Python target group with ${TARGET} for $a; its PYTHON_COMPAT lists it"
+                else
+                    unsup+=("$a")
+                fi ;;
+        esac
+    done
+    (( ${#masked[@]} == 0 )) || echo "pretend-resolve: MASKED — ${TARGET} is in the PYTHON_COMPAT of ${masked[*]} but the profile masks it (use.mask / package.use.mask)"
+    (( ${#unsup[@]} == 0 )) || echo "pretend-resolve: UNSUPPORTED — ${TARGET} is not in the PYTHON_COMPAT of: ${unsup[*]}"
+    (( ${#masked[@]} + ${#unsup[@]} == 0 ))
+}
 if (( rc != 0 )); then
     echo "pretend-resolve: emerge exited $rc. Reason:"
     grep -E '^(emerge: there are no|!!! |\(dependency required by|.*masked by:)' "$LOG" | head -15 | sed 's/^/  /' || true
+    [[ -z "$TARGET" ]] || check_targets || true
     echo "VERDICT: UNSATISFIABLE"
     exit 1
 fi
-if [[ -n "$TARGET" ]]; then
-    UNSUP=()
-    for a in "${ATOMS[@]}"; do
-        cp=$(sed -E 's/^[<>=~!]+//; s/:.*$//; s/\[.*$//; s/-[0-9][^/]*$//' <<<"$a")
-        line=$(grep -E "^\[(ebuild|binary)[^]]*\] ${cp//+/\\+}-[0-9]" "$LOG" | head -1 || true)
-        [[ -n "$line" ]] || continue
-        grep -qE "PYTHON_TARGETS=\"([^\"]* )?\*?${TARGET}\*?( |\")" <<<"$line" || UNSUP+=("$a")
-    done
-    if (( ${#UNSUP[@]} > 0 )); then
-        echo "pretend-resolve: UNSUPPORTED — ${TARGET} is not in the PYTHON_COMPAT of: ${UNSUP[*]}"
-        echo "VERDICT: UNSATISFIABLE"
-        exit 1
-    fi
+if [[ -n "$TARGET" ]] && ! check_targets; then
+    echo "VERDICT: UNSATISFIABLE"
+    exit 1
 fi
 if grep -qE 'The following (USE|keyword|license|mask) changes are necessary' "$LOG"; then
     echo "pretend-resolve: emerge proposes:"

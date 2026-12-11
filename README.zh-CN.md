@@ -168,6 +168,7 @@ bentoo-dev/
 │   ├── lib/i18n.sh                 # message catalogs for user-facing hook text
 │   ├── lib/portage-root.sh         # private PORTAGE_CONFIGROOT (no root)
 │   ├── lib/fetchmap.py             # SRC_URI fetch map via Portage
+│   ├── lib/cargo_pick.py           # Cargo.toml names / workspace member (tomllib)
 │   ├── prove-build.sh              # phases up to install, nothing merged
 │   ├── pretend-resolve.sh          # emerge -pv against the checkout
 │   ├── egencache-checkout.sh       # md5-cache for given packages only
