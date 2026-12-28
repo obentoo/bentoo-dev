@@ -6,7 +6,7 @@
 
 Um plugin do Claude Code para desenvolver e manter **ebuilds e overlays do Gentoo**. Fornece skills, subagentes, hooks, monitores e material de referência especializados para todo o ciclo de vida de um ebuild — criar, editar, fazer bump, limpar, validar o QA.
 
-> **Status:** v0.5.0 — escritas rodam inline, hooks refeitos com base em 234 sessões reais (muito menos lembretes falsos, erros de lint e prompts de rm), cinco scripts auxiliares sem root, uma intenção `compat` para novos alvos Python (veja `CHANGELOG.md`).
+> **Status:** v0.5.1 — escritas rodam inline, hooks refeitos com base em 234 sessões reais (muito menos lembretes falsos, erros de lint e prompts de rm), cinco scripts auxiliares sem root, uma intenção `compat` para novos alvos Python (veja `CHANGELOG.md`).
 > **Versão-alvo da especificação:** Claude Code v2.1.259+ (funciona em versões posteriores).
 
 > **Independente de overlay.** Embora seja mantido pelo projeto Bentoo, este plugin

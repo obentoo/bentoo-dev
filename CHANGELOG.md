@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-27
+
 ### Fixed
 
 - **The Manifest gate blocked every turn on a complete Manifest** when upstream
