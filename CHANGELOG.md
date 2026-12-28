@@ -9,6 +9,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The Manifest gate blocked every turn on a complete Manifest** when upstream
+  spells the version its own way (imagemagick-7.1.2.39 fetches
+  `ImageMagick-7.1.2-39.tar.xz`). A version missing from the DIST lines is now
+  only a suspicion: before reporting it, the reminder and the Stop gate ask
+  Portage for the file names `SRC_URI` really gives and stay silent when the
+  Manifest has them all. Only a suspected ebuild pays the 1-3 s this takes;
+  without Portage the gate behaves as before.
 - **`refresh-crates.sh` compared the wrong Cargo.lock.** It unpacked every
   non-crate distfile, GIT_CRATES archives (`*.gh.tar.gz`) included, and took the
   lexically first lock at the shallowest depth: for zed-1.32.0 that was
