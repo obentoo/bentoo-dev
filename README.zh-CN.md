@@ -6,7 +6,7 @@
 
 一款用于开发和维护 **Gentoo ebuild 与 overlay** 的 Claude Code 插件。为 ebuild 的完整生命周期（创建、编辑、版本升级、清理、QA 验证）提供专用技能（skill）、子代理、钩子（hook）、监视器和参考资料。
 
-> **状态：** v0.5.0 — 写入改为内联执行；钩子基于 234 个真实会话重建（误报的提醒、lint 错误和 rm 提示大幅减少）；新增五个无需 root 的辅助脚本；新增针对新 Python 目标的 `compat` 意图（见 `CHANGELOG.md`）。
+> **状态：** v0.5.1 — 写入改为内联执行；钩子基于 234 个真实会话重建（误报的提醒、lint 错误和 rm 提示大幅减少）；新增五个无需 root 的辅助脚本；新增针对新 Python 目标的 `compat` 意图（见 `CHANGELOG.md`）。
 > **规范目标：** Claude Code v2.1.259+（后续版本同样适用）。
 
 > **与具体 overlay 无关。** 本插件虽由 Bentoo 项目维护，但面向**任何**活跃的
