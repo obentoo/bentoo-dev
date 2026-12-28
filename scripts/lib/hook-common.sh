@@ -271,8 +271,46 @@ hook_is_thin() {
 # version, so that is what is checked: the commit hash the ebuild pins, or
 # failing that its ${PV} (also with `.` spelled `_` / `-`), must appear on a
 # DIST line. Heuristic, biased towards silence: a distfile name that encodes
-# neither is not flagged.
+# neither is not flagged. One that spells the version its own way
+# (imagemagick-7.1.2.39 -> ImageMagick-7.1.2-39.tar.xz) used to be flagged on
+# every turn, whatever the Manifest held, so a miss is settled by the names
+# SRC_URI really gives (hook_manifest_is_complete) before it is reported.
 hook_manifest_needs_regen() {
+    hook_manifest_looks_stale "$1" "$2" || return 1
+    (( $2 )) || return 0
+    ! hook_manifest_is_complete "$1"
+}
+
+# hook_manifest_is_complete <ebuild>
+# Returns 0 when Portage, asked for the distfiles of <ebuild>'s SRC_URI, names
+# only files the Manifest has a DIST line for. Anything else returns 1: a
+# missing name, no Portage here, an ebuild it cannot source, 8 s gone by. Costs
+# 1-3 s, which is why only a suspected ebuild pays for it.
+hook_manifest_is_complete() {
+    local eb="$1" lib root mf names
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    mf="$(dirname -- "$eb")/Manifest"
+    [[ -f "$mf" ]] || return 1
+    command -v portageq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 1
+    root=$(hook_overlay_root "$eb") || return 1
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    names=$(timeout 8 bash -c '
+        set -euo pipefail
+        . "$1/portage-root.sh"
+        work=$(mktemp -d)
+        trap '\''rm -rf -- "$work"'\'' EXIT
+        trap "exit 1" TERM
+        cr=$(PR_DISTDIR="$work/distfiles" pr_make_root "$work" "$2")
+        PORTAGE_CONFIGROOT="$cr" python3 -I "$1/fetchmap.py" --names "$3"
+    ' _ "$lib" "$root" "$eb" 2>/dev/null | sort -u) || return 1
+    [[ -n "$names" ]] || return 1
+    [[ -z "$(comm -23 <(printf '%s\n' "$names") \
+        <(awk '$1 == "DIST" { print $2 }' "$mf" | sort -u))" ]]
+}
+
+# hook_manifest_looks_stale <ebuild> <thin:0|1>
+# The cheap half of hook_manifest_needs_regen: reads the two files, runs nothing.
+hook_manifest_looks_stale() {
     local eb="$1" thin="$2" dir mf pv base dist h
     local -a hashes=()
     local assigns

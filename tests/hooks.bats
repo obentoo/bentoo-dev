@@ -91,6 +91,36 @@ rm_payload() {
     sed -i '/foo-1.2/d' Manifest
 }
 
+# media-gfx/imagemagick, 2026-12-27: upstream spells 7.1.2.39 as 7.1.2-39, so
+# the gate blocked every turn although the Manifest was complete.
+@test "a distfile that spells the version its own way is matched by its real name" {
+    command -v portageq >/dev/null || skip "needs Portage to expand SRC_URI"
+    cd "$OV/dev-util/foo"
+    sed -e 's|^SRC_URI=.*|MY_P="Foo-$(ver_rs 3 -)"\nSRC_URI="https://example.org/${MY_P}.tar.xz verify? ( https://example.org/${MY_P}.tar.xz.asc )"\nIUSE="verify"|' \
+        foo-1.0.ebuild > foo-7.1.2.39.ebuild
+    cp Manifest "$BATS_TEST_TMPDIR/Manifest"
+    echo 'DIST Foo-7.1.2-39.tar.xz 1 BLAKE2B aa SHA512 bb' >> Manifest
+    touch -d '1 minute ago' Manifest
+    payload=$(bash_payload 'cp foo-1.0.ebuild foo-7.1.2.39.ebuild')
+
+    run "$SCRIPTS/manifest-reminder.sh" <<<"$payload"
+    [[ "$output" == *"no DIST entry for foo "* ]]   # the .asc is still missing
+
+    echo 'DIST Foo-7.1.2-39.tar.xz.asc 1 BLAKE2B aa SHA512 bb' >> Manifest
+    touch -d '1 minute ago' Manifest
+    run "$SCRIPTS/manifest-reminder.sh" <<<"$payload"
+    [ -z "$output" ]
+    run "$SCRIPTS/manifest-stale-check.sh" <<<"$(stop_payload S1)"
+    [ -z "$output" ]
+
+    # A file the user downloads by hand has a name and no address.
+    sed -i -e '/^MY_P=/d' -e 's|^SRC_URI=.*|SRC_URI="Foo-7.1.2-39.tar.xz"|' foo-7.1.2.39.ebuild
+    run "$SCRIPTS/manifest-reminder.sh" <<<"$payload"
+    [ -z "$output" ]
+    rm -f foo-7.1.2.39.ebuild
+    cp "$BATS_TEST_TMPDIR/Manifest" Manifest
+}
+
 @test "another session's bump does not block this session" {
     cd "$OV/dev-util/foo"
     cp foo-1.0.ebuild foo-1.3.ebuild
